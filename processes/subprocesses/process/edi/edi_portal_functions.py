@@ -630,6 +630,57 @@ def edi_portal_choose_priority(priority: str = "Rutine") -> None:
         raise
 
 
+# How deep under the portal's document to look for the Send button. The
+# rest of this module searches at 50; this lookup used to use 4, which
+# only holds while the button sits near the top of the page.
+SEND_BUTTON_SEARCH_DEPTH = 50
+
+
+def _log_page_buttons(max_depth: int = 12, limit: int = 20) -> None:
+    """
+    Logs the buttons on the page the portal is currently showing.
+
+    Used when the Send button cannot be found, so the run says what is
+    actually on the page instead of only that something is missing.
+
+    Args:
+        max_depth (int): How deep under the document to walk.
+        limit (int): How many buttons to report at most.
+    """
+    found: list[tuple[str, str]] = []
+
+    def _walk(control, depth: int) -> None:
+        if depth > max_depth or len(found) >= limit:
+            return
+
+        for child in control.GetChildren():
+            if len(found) >= limit:
+                return
+
+            try:
+                if child.ControlType == auto.ControlType.ButtonControl:
+                    found.append((child.Name, child.AutomationId))
+            except Exception:  # pylint: disable=broad-except
+                continue
+
+            _walk(child, depth + 1)
+
+    try:
+        root_web_area = wait_for_control(
+            auto.DocumentControl,
+            {"AutomationId": "RootWebArea"},
+            search_depth=30,
+            timeout=2,
+        )
+        _walk(root_web_area, 1)
+    except Exception as e:  # pylint: disable=broad-except
+        logger.warning("Could not list the page's buttons (%s).", e)
+
+        return
+
+    logger.error("Buttons on the page now: %s", found or "none found")
+
+
 def _click_send_message_button_control() -> None:
     """
     Locates the "Send" button in the EDI portal and clicks it.
@@ -646,7 +697,7 @@ def _click_send_message_button_control() -> None:
     send_message_button = wait_for_control(
         root_web_area.ButtonControl,
         {"AutomationId": "submitButton"},
-        search_depth=4,
+        search_depth=SEND_BUTTON_SEARCH_DEPTH,
     )
     send_message_button.Click(simulateMove=False, waitTime=0)
 
@@ -673,7 +724,7 @@ def _send_button_exists() -> bool | None:
 
     try:
         return root_web_area.ButtonControl(
-            searchDepth=4, AutomationId="submitButton"
+            searchDepth=SEND_BUTTON_SEARCH_DEPTH, AutomationId="submitButton"
         ).Exists(0, 0)
     except Exception as e:  # pylint: disable=broad-except
         logger.warning("Could not check the Send button (%s).", e)
@@ -774,10 +825,11 @@ def edi_portal_send_message(
     try:
         if not _wait_for_send_button(summary_timeout):
             logger.error(
-                "No Send button after %.0fs - the EDI portal is not on the "
-                "summary page, so an earlier Naeste did not advance the wizard.",
+                "No Send button (AutomationId=submitButton, depth %d) after %.0fs.",
+                SEND_BUTTON_SEARCH_DEPTH,
                 summary_timeout,
             )
+            _log_page_buttons()
             raise RuntimeError(
                 "The EDI portal is not on the summary page: an earlier Naeste "
                 "did not advance the wizard, so there is nothing to send."
