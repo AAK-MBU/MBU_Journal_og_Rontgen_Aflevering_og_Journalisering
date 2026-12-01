@@ -229,6 +229,12 @@ def update_dashboard_step_run(
     step_name: str, status: str, failure: Exception | None = None, rerun: bool = False
 ) -> None:
     """Update dashboard step run status for a given step name and status."""
+    if config.TEST_SKIP_DASHBOARD:
+        logger.warning(
+            "TEST MODE: not updating the dashboard (%s -> %s).", step_name, status
+        )
+        return
+
     logger.info("Updating dashboard step run: %s to status: %s", step_name, status)
     step_run_id = get_step_run_id_for_process_step_cpr(
         process_name=config.DASHBOARD_PROCESS_NAME,

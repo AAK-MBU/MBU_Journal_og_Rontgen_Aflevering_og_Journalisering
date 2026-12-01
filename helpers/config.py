@@ -39,3 +39,6 @@ DASHBOARD_STEP_8_NAME = "Journalmateriale sendt og journaliseret"
 # Nothing is sent.
 TEST_SKIP_ROMEXIS = True
 TEST_PAUSE_AFTER_UPLOAD = True
+# Keeps a local test run out of the production dashboard, and avoids
+# needing DASHBOARD_API_URL / API_ADMIN_TOKEN in .env.
+TEST_SKIP_DASHBOARD = True
