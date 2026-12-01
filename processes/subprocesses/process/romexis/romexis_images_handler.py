@@ -81,7 +81,7 @@ def get_images_from_romexis() -> tuple[str, str] | None:
                 f"None of the patient's {len(images_data)} Romexis images could "
                 f"be read from {config.ROMEXIS_ROOT_PATH}: all {len(skipped)} "
                 f"source files were missing or unreadable. "
-                f"First paths tried: {sample}"
+                f"First paths tried, with the reason each one failed: {sample}"
             )
 
         if skipped:

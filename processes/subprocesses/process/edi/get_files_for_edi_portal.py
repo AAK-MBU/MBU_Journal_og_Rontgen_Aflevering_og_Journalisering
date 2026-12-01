@@ -10,6 +10,7 @@ from mbu_rpa_core.exceptions import ProcessError
 
 from helpers import config
 from helpers.context_handler import get_context_values
+from helpers.file_access import describe_file_access
 
 logger = logging.getLogger(__name__)
 
@@ -126,14 +127,18 @@ def prepare_edi_portal_documents(solteq_tand_db_object) -> str:
                 destination_path = os.path.join(temp_dir, document["OriginalFilename"])
 
                 if not _wait_for_document_file(source_path):
+                    reason = describe_file_access(source_path)
                     logger.error(
-                        "Document file not found on disk: %s (type=%s, created=%s)",
+                        "Document file could not be read (%s): %s "
+                        "(type=%s, created=%s)",
+                        reason,
                         source_path,
                         document.get("DocumentType"),
                         document.get("DocumentCreatedDate"),
                     )
                     raise ProcessError(
-                        f"Document file not found on disk: {source_path} "
+                        f"Document file could not be read ({reason}): "
+                        f"{source_path} "
                         f"(type={document.get('DocumentType')}, "
                         f"created={document.get('DocumentCreatedDate')})"
                     )

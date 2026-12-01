@@ -13,6 +13,7 @@ from mbu_dev_shared_components.romexis.helper_functions import (
 )
 
 from helpers import config
+from helpers.file_access import describe_file_access
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +109,9 @@ def process_images_threaded(
             source_path = build_source_path(img["file_path"])
 
             if not os.path.exists(source_path):
-                logger.warning("Skipping missing file: %s", source_path)
-                skipped.append(source_path)
+                reason = describe_file_access(source_path)
+                logger.warning("Skipping unreadable file (%s): %s", reason, source_path)
+                skipped.append(f"{source_path} ({reason})")
                 continue
 
             formatted_date = format_image_date(img.get("image_date"))
