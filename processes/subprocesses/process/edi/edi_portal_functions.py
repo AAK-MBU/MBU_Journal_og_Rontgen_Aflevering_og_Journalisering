@@ -575,77 +575,11 @@ def edi_portal_add_content(
         raise
 
 
-UPLOAD_PROCESSING_BANNER = "En eller flere filer er under behandling. Du kan fortsætte til næste trin, når arbejdet er færdigt."
-
-
-def _upload_banner_is_up(root_web_area, timeout: float) -> bool:
-    """
-    Tells whether the portal's "files are being processed" banner is up.
-
-    Args:
-        root_web_area: The portal's document control.
-        timeout (float): How long to look for the banner.
-
-    Returns:
-        bool: True if the banner is showing within the timeout.
-    """
-    try:
-        wait_for_control(
-            root_web_area.TextControl,
-            {"Name": UPLOAD_PROCESSING_BANNER},
-            search_depth=20,
-            timeout=timeout,
-        )
-
-        return True
-    except TimeoutError:
-        return False
-
-
-def _wait_for_uploads_to_finish(
-    root_web_area, appear_timeout: float = 20.0, finish_timeout: float = 300.0
-) -> None:
-    """
-    Waits until the portal has finished processing the uploaded files.
-
-    The banner only appears once the portal starts processing, which
-    can be several seconds after the file dialog is dismissed - long
-    enough for a large Romexis zip. Taking "not there yet" for
-    "finished" sends Naeste while files are still uploading, the portal
-    swallows it, and the run ends up a page short of the summary.
-    The banner is therefore waited *for* first, and only then waited out.
-
-    Args:
-        root_web_area: The portal's document control.
-        appear_timeout (float): How long to wait for the banner to show
-                                before taking the upload as instant.
-        finish_timeout (float): How long to wait for it to clear.
-
-    Raises:
-        TimeoutError: If the portal is still processing when the time
-                      runs out.
-    """
-    if not _upload_banner_is_up(root_web_area, appear_timeout):
-        logger.info(
-            "No upload-processing banner within %.0fs; taking the upload as done.",
-            appear_timeout,
-        )
-
-        return
-
-    logger.info("The portal is processing the uploaded files.")
-    deadline = time.monotonic() + finish_timeout
-
-    while _upload_banner_is_up(root_web_area, timeout=2):
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                "The EDI portal was still processing the uploaded files after "
-                f"{finish_timeout:.0f}s."
-            )
-
-        time.sleep(2)
-
-    logger.info("The portal finished processing the uploaded files.")
+# Seconds to let the portal take in the uploaded files before moving on.
+# There is nothing meaningful to poll for: the per-file marks report the
+# portal's CPR scan, not upload progress, and the "files are being
+# processed" banner does not reliably show for as long as the work takes.
+UPLOAD_SETTLE_SECONDS = 15
 
 
 def edi_portal_upload_files(path_to_files: str) -> None:
@@ -670,11 +604,11 @@ def edi_portal_upload_files(path_to_files: str) -> None:
     upload_dialog_value_pattern.SetValue(path_to_files)
     upload_dialog.SendKeys("{ENTER}")
 
-    root_web_area = wait_for_control(
-        auto.DocumentControl, {"AutomationId": "RootWebArea"}, search_depth=30
+    logger.info(
+        "Letting the portal take in the uploaded files for %ds.",
+        UPLOAD_SETTLE_SECONDS,
     )
-
-    _wait_for_uploads_to_finish(root_web_area)
+    time.sleep(UPLOAD_SETTLE_SECONDS)
 
 
 def edi_portal_choose_priority(priority: str = "Rutine") -> None:
@@ -802,57 +736,6 @@ def _wait_for_send_button_to_go(timeout: float = 20.0, interval: float = 1.0) ->
             return False
 
         time.sleep(interval)
-
-
-def edi_portal_advance_to_summary(
-    max_presses: int = 6, settle: float = 5.0, page_timeout: float = 10.0
-) -> None:
-    """
-    Advances from the file upload page to the summary page.
-
-    The portal ignores Naeste while it is still processing uploaded
-    files, and it does so silently, which leaves the run a page short
-    with nothing to send. Waiting for the processing banner is not
-    enough on its own - it does not always appear within the time we
-    give it, and the files carry their own per-file status - and there
-    is a priority page in between, so the number of presses needed is
-    not fixed either.
-
-    Naeste is therefore pressed until the summary page's Send button is
-    actually on screen. A press the portal ignores costs one more round
-    rather than derailing the rest of the run.
-
-    Args:
-        max_presses (int): How many times to press Naeste at most.
-        settle (float): Seconds to let the page settle before a press.
-        page_timeout (float): Seconds to wait for the summary page after
-                              each press before pressing again.
-
-    Raises:
-        RuntimeError: If the summary page never appears.
-    """
-    for press in range(1, max_presses + 1):
-        if _send_button_exists() is True:
-            logger.info("The EDI portal is on the summary page.")
-
-            return
-
-        logger.info(
-            "Pressing Naeste towards the summary page (%d/%d).", press, max_presses
-        )
-
-        if not _try_send_shortcut(NEXT_PAGE_SHORTCUT_LETTER, settle):
-            _click_next_button_control()
-
-        if _wait_for_send_button(page_timeout):
-            logger.info("The EDI portal is on the summary page.")
-
-            return
-
-    raise RuntimeError(
-        f"The EDI portal did not reach the summary page after {max_presses} "
-        "Naeste presses - the uploaded files are probably still processing."
-    )
 
 
 def edi_portal_send_message(
