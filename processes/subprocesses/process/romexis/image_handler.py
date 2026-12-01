@@ -87,8 +87,19 @@ def log_file_info(file_path: str, image_id=None) -> None:
 
 def process_images_threaded(
     images_data, destination_path, ssn, person_name, db_handler
-) -> None:
-    """Process images concurrently using threads."""
+) -> tuple[int, list[str]]:
+    """Process images concurrently using threads.
+
+    Images whose source file is not readable on the Romexis share are
+    skipped, not fatal on their own - but the caller needs to know, because
+    a run where every image was skipped produces an empty zip rather than
+    an error.
+
+    Returns:
+        Tuple of (number of images processed, source paths that were skipped).
+    """
+    skipped: list[str] = []
+
     with ThreadPoolExecutor(max_workers=4) as executor:
         futures = {}
 
@@ -98,6 +109,7 @@ def process_images_threaded(
 
             if not os.path.exists(source_path):
                 logger.warning("Skipping missing file: %s", source_path)
+                skipped.append(source_path)
                 continue
 
             formatted_date = format_image_date(img.get("image_date"))
@@ -134,6 +146,8 @@ def process_images_threaded(
                 )
                 log_file_info(source_path, image_id)
                 raise
+
+    return len(futures), skipped
 
 
 def clear_img_files_in_folder(folder_path: str) -> None:
