@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from helpers import config
 from helpers.context_handler import get_context_values
 from helpers.credential_constants import get_rpa_constant
 from processes.subprocesses.process.edi import (
@@ -122,6 +123,12 @@ def edi_portal_handler(context: EdiContext) -> str | None:
         # File upload
         lambda ctx: edifuncs.edi_portal_upload_files(
             path_to_files=ctx.path_to_files_for_upload
+        ),
+        # TEST MODE: stop here, with the page exactly as the upload left it.
+        lambda _: (
+            edifuncs.edi_portal_pause_for_inspection()
+            if config.TEST_PAUSE_AFTER_UPLOAD
+            else None
         ),
         lambda _: edifuncs.edi_portal_click_next_button(sleep_time=2),
         # Priority & send

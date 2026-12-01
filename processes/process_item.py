@@ -124,6 +124,12 @@ def _open_and_initialize_patient(solteq_app, item_data: dict) -> SolteqTandDatab
 
 def _process_images() -> None:
     """Get images from Romexis and create a zip file."""
+    if config.TEST_SKIP_ROMEXIS:
+        logger.warning(
+            "TEST MODE: skipping the Romexis step. No images will be attached."
+        )
+        return
+
     logger.info("Fetching images from Romexis.")
     images_result = get_images_from_romexis()
     if images_result is not None:

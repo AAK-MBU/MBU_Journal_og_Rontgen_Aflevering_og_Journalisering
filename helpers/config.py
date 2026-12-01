@@ -29,3 +29,13 @@ EXTERN_CLINIC_PHONE_NUMBER_NOT_SET_MESSAGE = '{"message": "Der mangler et telefo
 PHONE_NUMBER_MISMATCH_MESSAGE = '{"message": "Telefonnummeret på tandklinikken i Solteq og EDI-portalen skal være ens", "code": "Kontakt Tandplejens administration, tandplejen@mbu.aarhus.dk, og bed om at få tandklinikkens telefonnummer rettet i Solteq. Afvent svar. Du kan genstarte processen, når telefonnummeret er ændret i Solteq"}'
 DASHBOARD_PROCESS_NAME = "Udskrivning 22 år"
 DASHBOARD_STEP_8_NAME = "Journalmateriale sendt og journaliseret"
+
+# ----------------------
+# Test mode - BRANCH ONLY, NEVER MERGE TO MAIN
+# ----------------------
+# Both flags exist to inspect the EDI portal's CPR scan warning by hand.
+# With them on, the robot does a normal run up to and including the file
+# upload and then stops dead, leaving Edge open on the upload page.
+# Nothing is sent.
+TEST_SKIP_ROMEXIS = True
+TEST_PAUSE_AFTER_UPLOAD = True
