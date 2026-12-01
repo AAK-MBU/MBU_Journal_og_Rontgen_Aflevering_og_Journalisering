@@ -66,9 +66,31 @@ def get_images_from_romexis() -> tuple[str, str] | None:
             logger.info("No images found for the patient.")
             return None
 
-        process_images_threaded(
+        # The image writer creates this folder as a side effect of saving the
+        # first image, so without this every later step fails on the folder
+        # instead of on the real problem.
+        os.makedirs(destination_path, exist_ok=True)
+
+        processed, skipped = process_images_threaded(
             images_data, destination_path, ssn, person_name, romexis_db_handler
         )
+
+        if processed == 0:
+            sample = ", ".join(skipped[:3])
+            raise ProcessError(
+                f"None of the patient's {len(images_data)} Romexis images could "
+                f"be read from {config.ROMEXIS_ROOT_PATH}: all {len(skipped)} "
+                f"source files were missing or unreadable. "
+                f"First paths tried: {sample}"
+            )
+
+        if skipped:
+            logger.warning(
+                "Processed %d of %d Romexis images; %d source files were missing.",
+                processed,
+                len(images_data),
+                len(skipped),
+            )
 
         logger.info("Removing .img-files from temp folder.")
         clear_img_files_in_folder(folder_path=destination_path)
