@@ -31,25 +31,6 @@ DASHBOARD_PROCESS_NAME = "Udskrivning 22 år"
 DASHBOARD_STEP_8_NAME = "Journalmateriale sendt og journaliseret"
 
 # ----------------------
-# Test mode - BRANCH ONLY, NEVER MERGE TO MAIN
-# ----------------------
-# Both flags exist to inspect the EDI portal's CPR scan warning by hand.
-# With them on, the robot does a normal run up to and including the file
-# upload and then stops dead, leaving Edge open on the upload page.
-# Nothing is sent.
-TEST_SKIP_ROMEXIS = True
-TEST_PAUSE_AFTER_UPLOAD = False
-# Stops right after the CPR scan warning has been dealt with, which is
-# one Naeste later than TEST_PAUSE_AFTER_UPLOAD.
-TEST_PAUSE_AFTER_CPR_POPUP = True
-# Keeps a local test run out of the production dashboard, and avoids
-# needing DASHBOARD_API_URL / API_ADMIN_TOKEN in .env.
-TEST_SKIP_DASHBOARD = True
-# Leaves any Edge window you already have open alone at the start of a
-# run. The close after the EDI contractor check still happens.
-TEST_KEEP_EDGE_AT_START = True
-
-# ----------------------
 # EDI portal CPR scan
 # ----------------------
 # What to do when the portal flags an uploaded file for holding a CPR

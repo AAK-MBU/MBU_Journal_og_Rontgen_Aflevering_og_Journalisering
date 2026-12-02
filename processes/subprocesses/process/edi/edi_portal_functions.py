@@ -1148,29 +1148,6 @@ def edi_portal_handle_cpr_scan_popup(
     return deletions
 
 
-def edi_portal_pause_for_inspection() -> None:
-    """Block indefinitely so the portal can be inspected by hand.
-
-    Test aid, used after the file upload. The wizard is left exactly
-    where the upload left it - nothing further is clicked and no message
-    is sent. Because this never returns, the finally block in
-    process_item that hard-closes msedge.exe never runs either, so the
-    page stays on screen.
-
-    Kill the process when you are done looking.
-    """
-    banner = "=" * 70
-    logger.warning(banner)
-    logger.warning("TEST PAUSE: the files are uploaded and the robot stops here.")
-    logger.warning("Nothing more will be clicked and no message will be sent.")
-    logger.warning("Edge is left open - kill the process when you are done.")
-    logger.warning(banner)
-
-    while True:
-        time.sleep(60)
-        logger.info("Still paused after the upload. Kill the process to stop.")
-
-
 def edi_portal_choose_priority(priority: str = "Rutine") -> None:
     """
     Chooses the priority in the EDI portal.

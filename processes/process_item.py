@@ -72,11 +72,6 @@ def _prepare_environment() -> None:
     """Prepare the environment by closing necessary applications."""
     # Make sure Adobe Acrobat Reader and MSEdge is closed before starting the process
     hard_close("AcroRd32.exe")
-
-    if config.TEST_KEEP_EDGE_AT_START:
-        logger.warning("TEST MODE: leaving msedge.exe open at the start of the run.")
-        return
-
     hard_close("msedge.exe")
 
 
@@ -129,12 +124,6 @@ def _open_and_initialize_patient(solteq_app, item_data: dict) -> SolteqTandDatab
 
 def _process_images() -> None:
     """Get images from Romexis and create a zip file."""
-    if config.TEST_SKIP_ROMEXIS:
-        logger.warning(
-            "TEST MODE: skipping the Romexis step. No images will be attached."
-        )
-        return
-
     logger.info("Fetching images from Romexis.")
     images_result = get_images_from_romexis()
     if images_result is not None:
