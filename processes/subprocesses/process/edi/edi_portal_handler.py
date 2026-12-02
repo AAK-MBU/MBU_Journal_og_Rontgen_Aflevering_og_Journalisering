@@ -4,12 +4,13 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from helpers import config
 from helpers.context_handler import get_context_values
 from helpers.credential_constants import get_rpa_constant
+from processes.notifications import send_deleted_files_notice
 from processes.subprocesses.process.edi import (
     edi_portal_functions as edifuncs,
 )
@@ -35,6 +36,8 @@ class EdiContext:
         path_to_files_for_upload (str): Path to the files that need to be uploaded.
         subject (str): Subject of the context. Defaults to an empty string.
         receipt_path (Optional[str]): Path to the receipt file. Defaults to None.
+        cpr_scan_deletions (list[dict]): Files the portal's CPR scan made the
+            robot drop from this message, as reported by the scan handler.
     """
 
     extern_clinic_data: list[dict[str, Any]]
@@ -45,25 +48,72 @@ class EdiContext:
     journal_note: str | None = None
     value_data: dict[str, Any] | None = None
     receipt_path: str | None = None
+    cpr_scan_deletions: list[dict] = field(default_factory=list)
 
 
 # A pipeline step is any callable that receives the context and operates on it
 Step = Callable[[EdiContext], bool | None]
 
 
-def _handle_cpr_scan(_context) -> None:
+def _handle_cpr_scan(context: EdiContext) -> None:
     """Deal with the portal's CPR scan dialog, returning nothing.
 
     The pipeline reads a truthy step return as "this patient is already
-    done, skip ahead to the last three steps". The handler returns how
-    many dialogs it dealt with, which is useful to its caller and fatal
-    here: deleting one flagged file would otherwise skip the send and
-    leave the run looking for a receipt for a message it never sent.
+    done, skip ahead to the last three steps". The handler returns what
+    it deleted, which is useful to its caller and fatal here: deleting
+    one flagged file would otherwise skip the send and leave the run
+    looking for a receipt for a message it never sent.
 
     Args:
-        _context: The pipeline context, unused.
+        context: The pipeline context. The upload paths go in, and any
+                 deletions are recorded on it for the notice sent once
+                 the message has gone out.
     """
-    edifuncs.edi_portal_handle_cpr_scan_popup()
+    context.cpr_scan_deletions = edifuncs.edi_portal_handle_cpr_scan_popup(
+        path_to_files=context.path_to_files_for_upload
+    )
+
+
+def _notify_cpr_scan_deletions(context: EdiContext) -> None:
+    """Tell a human about files the CPR scan made the robot drop.
+
+    Runs after the message has gone out, so the notice can say that the
+    rest of the journalforsendelse was sent. Deleting is invisible from
+    the outside - the clinic receives a message that simply does not
+    hold the file - so this notice is the only thing that puts the
+    decision in front of a person.
+
+    A notice that cannot be sent raises, and the names go into the error
+    so the error mail still carries them.
+
+    Args:
+        context: The pipeline context, read for the recorded deletions.
+    """
+    if not context.cpr_scan_deletions:
+        return
+
+    names = [name for entry in context.cpr_scan_deletions for name in entry["files"]]
+
+    try:
+        send_deleted_files_notice(
+            patient_name=get_context_values("patient_name"),
+            cpr=get_context_values("cpr"),
+            deletions=context.cpr_scan_deletions,
+        )
+    except Exception as e:  # pylint: disable=broad-except
+        logger.error(
+            "Could not report the files the CPR scan removed (%s): %s",
+            e,
+            ", ".join(names) or "names unknown",
+        )
+
+        if config.CPR_SCAN_NOTIFY_REQUIRED:
+            raise RuntimeError(
+                f"The journalforsendelse was sent without "
+                f"{len(context.cpr_scan_deletions)} file(s) the portal's CPR "
+                f"scan flagged ({', '.join(names) or 'names unknown'}), and "
+                f"the notice about it could not be sent: {e}"
+            ) from e
 
 
 def edi_portal_handler(context: EdiContext) -> str | None:
@@ -162,6 +212,9 @@ def edi_portal_handler(context: EdiContext) -> str | None:
         lambda _: edifuncs.edi_portal_click_next_button(sleep_time=10),
         lambda _: time.sleep(5),
         lambda _: edifuncs.edi_portal_send_message(),
+        # Deleting a flagged file is invisible to the clinic, so say so
+        # now that the rest of the message has gone out.
+        _notify_cpr_scan_deletions,
         # Sending leaves the portal on the inbox, so go to the sent list
         # the receipt is read from. Runs in the already-sent case too.
         lambda _: edifuncs.edi_portal_go_to_sent_messages(),

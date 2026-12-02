@@ -686,6 +686,17 @@ CPR_SCAN_CONFIRM_CHECKBOX_HINT = "kontrolleret filerne"
 CPR_SCAN_CONFIRM_BUTTON_NAME = "Bekræft og fortsæt"
 CPR_SCAN_SEARCH_DEPTH = 50
 CPR_SCAN_WALK_DEPTH = 16
+# How far up from the delete button the dialog box itself can sit.
+CPR_SCAN_DIALOG_ANCESTORS = 4
+# How many labelled children an ancestor needs before it counts as the
+# dialog rather than the wrapper the delete button sits in.
+CPR_SCAN_DIALOG_MIN_LABELS = 2
+# The dialog does not have to name the deleted file in a field of its
+# own, so its text is searched for anything shaped like a filename.
+FLAGGED_FILENAME_PATTERN = re.compile(
+    r"[^\s\"'<>|]+\.(?:pdf|docx?|zip|jpe?g|png|tiff?|rtf|xlsx?)",
+    re.IGNORECASE,
+)
 
 
 def _page_document(timeout: float = 2.0):
@@ -706,7 +717,8 @@ def _walk_page_controls(root, control_type, max_depth: int = CPR_SCAN_WALK_DEPTH
 
     Args:
         root: Control to walk below.
-        control_type: An auto.ControlType value to match.
+        control_type: An auto.ControlType value to match, or None for
+                      every control regardless of type.
         max_depth: How deep to go.
 
     Returns:
@@ -725,7 +737,7 @@ def _walk_page_controls(root, control_type, max_depth: int = CPR_SCAN_WALK_DEPTH
 
         for child in children:
             try:
-                if child.ControlType == control_type:
+                if control_type is None or child.ControlType == control_type:
                     found.append(child)
             except Exception:  # pylint: disable=broad-except
                 continue
@@ -826,39 +838,128 @@ def _wait_for_cpr_scan_dialog(timeout: float = 5.0):
         time.sleep(0.5)
 
 
-def _log_cpr_scan_dialog_text(button, max_items: int = 10) -> None:
-    """Log what the CPR scan dialog says, before anything is acted on.
+def _cpr_scan_dialog_container(button):
+    """Find the dialog box the delete button sits in.
 
-    Best effort, and never raises: a file may be about to be dropped from
-    the message, so the log should carry whatever the portal said about
-    it.
+    Walks up from the button until an ancestor has labels of its own,
+    which is the dialog rather than the wrapper the button sits in.
+
+    Args:
+        button: The dialog's delete button.
+
+    Returns:
+        The dialog control, or the last ancestor reached.
+    """
+    container = button
+
+    for _ in range(CPR_SCAN_DIALOG_ANCESTORS):
+        parent = container.GetParentControl()
+        if parent is None:
+            return container
+
+        container = parent
+
+        labelled = 0
+        for child in container.GetChildren():
+            name = (child.Name or "").strip()
+            if name and name != CPR_SCAN_DELETE_BUTTON_NAME:
+                labelled += 1
+
+        if labelled >= CPR_SCAN_DIALOG_MIN_LABELS:
+            return container
+
+    return container
+
+
+def _read_cpr_scan_dialog_texts(button, max_items: int = 40) -> list[str]:
+    """Return everything the CPR scan dialog says, outermost label first.
+
+    Best effort, and never raises: a file is about to be dropped from the
+    message, so whatever the portal said about it has to reach the log
+    and the notification e-mail even if the walk goes wrong.
 
     Args:
         button: A control inside the dialog, used to find its container.
-        max_items: How many sibling labels to report at most.
+        max_items: How many distinct labels to collect at most.
+
+    Returns:
+        list[str]: The labels found, deduplicated, in document order.
     """
+    texts: list[str] = []
+    seen: set[str] = set()
+
     try:
-        container = button.GetParentControl()
-        for _ in range(3):
-            if container is None:
-                return
+        container = _cpr_scan_dialog_container(button)
+        if container is None:
+            return texts
 
-            texts = []
-            for child in container.GetChildren():
-                name = (child.Name or "").strip()
-                if name and name != CPR_SCAN_DELETE_BUTTON_NAME:
-                    texts.append(name)
-                if len(texts) >= max_items:
-                    break
+        for control in _walk_page_controls(container, None):
+            try:
+                name = (control.Name or "").strip()
+            except Exception:  # pylint: disable=broad-except
+                continue
 
-            if texts:
-                logger.warning("CPR scan dialog says: %s", " | ".join(texts))
+            if not name or name in seen:
+                continue
 
-                return
+            seen.add(name)
+            texts.append(name)
 
-            container = container.GetParentControl()
+            if len(texts) >= max_items:
+                break
     except Exception as e:  # pylint: disable=broad-except
         logger.info("Could not read the CPR scan dialog's text (%s).", e)
+
+    return texts
+
+
+def uploaded_filenames(path_to_files: str) -> list[str]:
+    """Pull the bare filenames out of the upload step's path string.
+
+    The upload field is fed one string of quoted, space-separated paths,
+    which is also the only record of what went up.
+
+    Args:
+        path_to_files: The string handed to edi_portal_upload_files.
+
+    Returns:
+        list[str]: The filenames, without their directories.
+    """
+    paths = re.findall(r'"([^"]+)"', path_to_files or "")
+    if not paths:
+        paths = (path_to_files or "").split()
+
+    return [path.replace("/", "\\").rsplit("\\", 1)[-1] for path in paths if path]
+
+
+def _identify_flagged_files(texts: list[str], known_filenames: list[str]) -> list[str]:
+    """Work out which uploaded file the dialog is complaining about.
+
+    Matching against the files the robot itself uploaded is exact and
+    needs no guessing at the portal's wording. The extension pattern is
+    the fallback for a dialog that names the file some other way, e.g.
+    after the portal has renamed it.
+
+    Args:
+        texts: What the dialog says, from _read_cpr_scan_dialog_texts.
+        known_filenames: The files this message uploaded.
+
+    Returns:
+        list[str]: The filenames named in the dialog, possibly empty.
+    """
+    blob = " | ".join(texts).lower()
+
+    matched = [name for name in known_filenames if name and name.lower() in blob]
+    if matched:
+        return matched
+
+    found: list[str] = []
+    for match in FLAGGED_FILENAME_PATTERN.finditer(blob):
+        name = match.group(0)
+        if name not in found:
+            found.append(name)
+
+    return found
 
 
 def _confirm_cpr_scan_files() -> bool:
@@ -906,7 +1007,11 @@ def _confirm_cpr_scan_files() -> bool:
     return True
 
 
-def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_dialogs: int = 5) -> int:
+def edi_portal_handle_cpr_scan_popup(
+    path_to_files: str = "",
+    timeout: float = 5.0,
+    max_dialogs: int = 5,
+) -> list[dict]:
     """Deal with the portal's CPR scan dialog, if it showed up.
 
     Called after the Naeste that follows the upload, because the dialog
@@ -919,16 +1024,29 @@ def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_dialogs: int = 5)
     "confirm" - tick the box and send it anyway, which means a document
                 holding someone else's CPR number leaves the building.
 
-    Neither is obviously right, so both are logged as warnings.
+    Deleting is invisible from the outside: the message goes out without
+    the file and the portal says nothing about it. Which files went is
+    therefore returned, so the caller can tell a human.
 
     Args:
+        path_to_files: The upload step's path string, used to name the
+                       deleted file. Without it the dialog's own text is
+                       all there is to go on.
         timeout: How long to wait for a dialog after Naeste.
         max_dialogs: How many dialogs to handle, in case the portal
                      flags several files one after another.
 
     Returns:
-        int: How many dialogs were dealt with.
+        list[dict]: One entry per deleted file, each holding "files"
+                    (the names, empty when the dialog named none),
+                    "identified" (whether those names came from the
+                    upload list rather than a guess) and "dialog_text"
+                    (what the dialog said). Empty when nothing was
+                    flagged, and when the action was "confirm", since
+                    nothing was then dropped.
     """
+    known_filenames = uploaded_filenames(path_to_files)
+    deletions: list[dict] = []
     handled = 0
 
     while handled < max_dialogs:
@@ -936,7 +1054,9 @@ def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_dialogs: int = 5)
         if button is None:
             break
 
-        _log_cpr_scan_dialog_text(button)
+        texts = _read_cpr_scan_dialog_texts(button)
+        if texts:
+            logger.warning("CPR scan dialog says: %s", " | ".join(texts))
 
         if config.CPR_SCAN_ACTION == "confirm":
             logger.warning(
@@ -948,9 +1068,19 @@ def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_dialogs: int = 5)
                     "The EDI portal's CPR scan dialog could not be confirmed."
                 )
         else:
+            files = _identify_flagged_files(texts, known_filenames)
+            identified = bool(files) and any(name in known_filenames for name in files)
             logger.warning(
-                "CPR scan flagged a file; deleting it so the wizard can "
-                "continue. This file will NOT reach the clinic."
+                "CPR scan flagged %s; deleting it so the wizard can continue. "
+                "This file will NOT reach the clinic.",
+                ", ".join(files) if files else "a file the dialog did not name",
+            )
+            deletions.append(
+                {
+                    "files": files,
+                    "identified": identified,
+                    "dialog_text": " | ".join(texts),
+                }
             )
             button.Click(simulateMove=False, waitTime=0)
 
@@ -966,7 +1096,7 @@ def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_dialogs: int = 5)
             config.CPR_SCAN_ACTION,
         )
 
-    return handled
+    return deletions
 
 
 def edi_portal_pause_for_inspection() -> None:

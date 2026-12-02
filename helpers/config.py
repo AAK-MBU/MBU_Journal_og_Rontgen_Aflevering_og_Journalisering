@@ -58,3 +58,17 @@ TEST_KEEP_EDGE_AT_START = True
 #   "confirm" - tick the box and send it anyway; the clinic receives a
 #               document holding someone else's CPR number.
 CPR_SCAN_ACTION = "delete"
+
+# Deleting is silent towards the clinic: the message goes out without the
+# file and nothing in the portal says one was dropped. The notification
+# e-mail is what makes that visible, so a human can decide whether the
+# file should be sent by hand after all.
+#
+# The recipient lives in the RPA constants table rather than here, so the
+# address can be changed without a deploy. "Error Email" is a stand-in
+# until a dedicated constant exists.
+CPR_SCAN_NOTIFY_EMAIL_CONSTANT = "Error Email"
+# True: a notification that cannot be sent fails the item, before the
+# journalforsendelse goes out. The alternative is a file quietly missing
+# from a message nobody is told about, which is the thing this guards.
+CPR_SCAN_NOTIFY_REQUIRED = True
