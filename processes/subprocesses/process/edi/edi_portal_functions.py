@@ -71,41 +71,67 @@ def wait_for_control(
     )
 
 
-# Edge names the address bar in the language it is running in. The robot
-# machines run Danish and developer machines are often English, so try
-# both rather than making a local test mean editing this module.
+# Windows and Edge name their own controls in the language they run in,
+# so anything outside the EDI portal's own page has to be looked up under
+# more than one name. The robot machines run Danish and developer
+# machines are often English. Page content stays Danish either way.
 ADDRESS_BAR_NAMES = ("Adresse- og søgelinje", "Address and search bar")
+UPLOAD_DIALOG_NAMES = ("Åbn", "Open")
 
 
-def find_address_bar(search_depth: int = 25, timeout: int = 30):
-    """Return Edge's address bar, whatever language the browser is in.
+def wait_for_control_by_any_name(control_type, names, what, search_depth=1, timeout=30):
+    """Wait for a control that may go by one of several names.
 
     Args:
+        control_type: The control type, e.g. auto.EditControl.
+        names: Candidate values for the control's Name property.
+        what: What is being looked for, for the log and the error.
         search_depth: How deep in the tree to search.
-        timeout: Seconds to spend in total, split across the candidate names.
+        timeout: Seconds to spend in total, split across the candidates.
 
     Returns:
-        The address bar EditControl.
+        The first control that matched.
 
     Raises:
-        TimeoutError: If none of the candidate names matched in time.
+        TimeoutError: If none of the names matched in time.
     """
-    per_name = max(1, timeout // len(ADDRESS_BAR_NAMES))
+    per_name = max(1, timeout // len(names))
 
-    for name in ADDRESS_BAR_NAMES:
+    for name in names:
         try:
             return wait_for_control(
-                auto.EditControl,
+                control_type,
                 {"Name": name},
                 search_depth=search_depth,
                 timeout=per_name,
             )
         except TimeoutError:
-            logger.info("No address bar named %r, trying the next name.", name)
+            logger.info("No %s named %r, trying the next name.", what, name)
 
     raise TimeoutError(
-        "Could not find Edge's address bar under any of: "
-        + ", ".join(repr(n) for n in ADDRESS_BAR_NAMES)
+        f"Could not find {what} under any of: " + ", ".join(repr(n) for n in names)
+    )
+
+
+def find_address_bar(search_depth: int = 25, timeout: int = 30):
+    """Return Edge's address bar, whatever language the browser is in."""
+    return wait_for_control_by_any_name(
+        auto.EditControl,
+        ADDRESS_BAR_NAMES,
+        "address bar",
+        search_depth=search_depth,
+        timeout=timeout,
+    )
+
+
+def find_upload_dialog(search_depth: int = 5, timeout: int = 30):
+    """Return the Windows file picker, whatever language Windows is in."""
+    return wait_for_control_by_any_name(
+        auto.WindowControl,
+        UPLOAD_DIALOG_NAMES,
+        "file upload dialog",
+        search_depth=search_depth,
+        timeout=timeout,
     )
 
 
@@ -629,9 +655,7 @@ def edi_portal_upload_files(path_to_files: str) -> None:
     )
     upload_field.Click(simulateMove=False, waitTime=0)
 
-    upload_dialog = wait_for_control(
-        auto.WindowControl, {"Name": "Åbn"}, search_depth=5
-    )
+    upload_dialog = find_upload_dialog()
 
     upload_dialog_path_field = wait_for_control(
         upload_dialog.EditControl, {"ClassName": "Edit"}, search_depth=5
