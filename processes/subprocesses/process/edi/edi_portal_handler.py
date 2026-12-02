@@ -51,6 +51,21 @@ class EdiContext:
 Step = Callable[[EdiContext], bool | None]
 
 
+def _handle_cpr_scan(_context) -> None:
+    """Deal with the portal's CPR scan dialog, returning nothing.
+
+    The pipeline reads a truthy step return as "this patient is already
+    done, skip ahead to the last three steps". The handler returns how
+    many dialogs it dealt with, which is useful to its caller and fatal
+    here: deleting one flagged file would otherwise skip the send and
+    leave the run looking for a receipt for a message it never sent.
+
+    Args:
+        _context: The pipeline context, unused.
+    """
+    edifuncs.edi_portal_handle_cpr_scan_popup()
+
+
 def edi_portal_handler(context: EdiContext) -> str | None:
     """
     Executes the end-to-end EDI portal workflow using a Context object.
@@ -135,7 +150,7 @@ def edi_portal_handler(context: EdiContext) -> str | None:
         # it blocks the wizard until the flagged file is dealt with. Deleting
         # it dismisses the warning and the wizard advances by itself, so there
         # is no second Naeste here. Does nothing when no file was flagged.
-        lambda _: edifuncs.edi_portal_handle_cpr_scan_popup(),
+        _handle_cpr_scan,
         # TEST MODE: stop here, one Naeste further on than the pause above.
         lambda _: (
             edifuncs.edi_portal_pause_for_inspection()
