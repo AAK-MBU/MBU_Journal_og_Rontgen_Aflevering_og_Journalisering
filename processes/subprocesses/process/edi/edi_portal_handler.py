@@ -131,6 +131,17 @@ def edi_portal_handler(context: EdiContext) -> str | None:
             else None
         ),
         lambda _: edifuncs.edi_portal_click_next_button(sleep_time=2),
+        # The CPR scan warning only appears once Naeste has been pressed, and
+        # it blocks the wizard until the flagged file is dealt with. Deleting
+        # it dismisses the warning and the wizard advances by itself, so there
+        # is no second Naeste here. Does nothing when no file was flagged.
+        lambda _: edifuncs.edi_portal_handle_cpr_scan_popup(),
+        # TEST MODE: stop here, one Naeste further on than the pause above.
+        lambda _: (
+            edifuncs.edi_portal_pause_for_inspection()
+            if config.TEST_PAUSE_AFTER_CPR_POPUP
+            else None
+        ),
         # Priority & send
         # lambda ctx: edifuncs.edi_portal_choose_priority(),
         lambda _: edifuncs.edi_portal_click_next_button(sleep_time=10),

@@ -38,7 +38,10 @@ DASHBOARD_STEP_8_NAME = "Journalmateriale sendt og journaliseret"
 # upload and then stops dead, leaving Edge open on the upload page.
 # Nothing is sent.
 TEST_SKIP_ROMEXIS = True
-TEST_PAUSE_AFTER_UPLOAD = True
+TEST_PAUSE_AFTER_UPLOAD = False
+# Stops right after the CPR scan warning has been dealt with, which is
+# one Naeste later than TEST_PAUSE_AFTER_UPLOAD.
+TEST_PAUSE_AFTER_CPR_POPUP = True
 # Keeps a local test run out of the production dashboard, and avoids
 # needing DASHBOARD_API_URL / API_ADMIN_TOKEN in .env.
 TEST_SKIP_DASHBOARD = True

@@ -673,6 +673,130 @@ def edi_portal_upload_files(path_to_files: str) -> None:
     time.sleep(UPLOAD_SETTLE_SECONDS)
 
 
+# The portal scans uploaded files for CPR numbers that are not the
+# patient's. When it finds one it blocks the wizard with a warning that
+# offers either a "I have checked these" confirmation or deleting the
+# file. Deleting dismisses the warning and the wizard moves on by itself,
+# so no further Naeste is needed.
+CPR_SCAN_DELETE_BUTTON_NAME = "Slet fil"
+CPR_SCAN_SEARCH_DEPTH = 50
+
+
+def _log_cpr_scan_popup_text(button, max_items: int = 10) -> None:
+    """Log what the CPR scan warning says, before anything is deleted.
+
+    Best effort, and never raises: a file is about to be dropped from the
+    message, so the log should carry whatever the portal said about it.
+
+    Args:
+        button: The delete button inside the warning.
+        max_items: How many text controls to report at most.
+    """
+    try:
+        container = button.GetParentControl()
+        for _ in range(3):
+            if container is None:
+                return
+            texts = []
+            for child in container.GetChildren():
+                name = (child.Name or "").strip()
+                if name and name != CPR_SCAN_DELETE_BUTTON_NAME:
+                    texts.append(name)
+                if len(texts) >= max_items:
+                    break
+            if texts:
+                logger.warning("CPR scan warning says: %s", " | ".join(texts))
+                return
+            container = container.GetParentControl()
+    except Exception as e:  # pylint: disable=broad-except
+        logger.info("Could not read the CPR scan warning's text (%s).", e)
+
+
+def _find_cpr_scan_delete_button(timeout: float = 5.0):
+    """Look for the CPR scan warning's delete button.
+
+    Args:
+        timeout: How long to wait for the warning to appear.
+
+    Returns:
+        The button control, or None if no warning showed up. None means
+        "no warning", which is the normal case.
+    """
+    try:
+        root_web_area = wait_for_control(
+            auto.DocumentControl,
+            {"AutomationId": "RootWebArea"},
+            search_depth=30,
+            timeout=2,
+        )
+    except TimeoutError:
+        logger.info("No page document to check for a CPR scan warning.")
+
+        return None
+
+    deadline = time.monotonic() + timeout
+
+    while True:
+        try:
+            button = root_web_area.ButtonControl(
+                searchDepth=CPR_SCAN_SEARCH_DEPTH,
+                Name=CPR_SCAN_DELETE_BUTTON_NAME,
+            )
+            if button.Exists(0, 0):
+                return button
+        except Exception as e:  # pylint: disable=broad-except
+            logger.warning("Could not check for a CPR scan warning (%s).", e)
+
+            return None
+
+        if time.monotonic() >= deadline:
+            return None
+
+        time.sleep(0.5)
+
+
+def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_files: int = 5) -> int:
+    """Delete any uploaded file the portal's CPR scan flagged.
+
+    Called after the Naeste that follows the upload, because the warning
+    only appears once that Naeste is pressed. With no warning this does
+    nothing and the wizard is already a page further on.
+
+    Each deleted file is one the receiving clinic will not get, so every
+    deletion is logged as a warning together with what the portal said.
+
+    Args:
+        timeout: How long to wait for a warning after Naeste.
+        max_files: How many warnings to handle before giving up, in case
+                   the portal flags several files one after another.
+
+    Returns:
+        int: How many files were deleted.
+    """
+    deleted = 0
+
+    while deleted < max_files:
+        button = _find_cpr_scan_delete_button(timeout=timeout if not deleted else 2.0)
+        if button is None:
+            break
+
+        _log_cpr_scan_popup_text(button)
+        logger.warning(
+            "CPR scan flagged an uploaded file; deleting it so the wizard can "
+            "continue. This file will NOT reach the clinic."
+        )
+        button.Click(simulateMove=False, waitTime=0)
+        deleted += 1
+        time.sleep(2)
+
+    if not deleted:
+        logger.info("No CPR scan warning appeared after Naeste.")
+    else:
+        logger.warning("Deleted %d flagged file(s) from the message.", deleted)
+
+    return deleted
+
+
 def edi_portal_pause_for_inspection() -> None:
     """Block indefinitely so the portal can be inspected by hand.
 
