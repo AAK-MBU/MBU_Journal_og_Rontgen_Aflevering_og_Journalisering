@@ -71,6 +71,44 @@ def wait_for_control(
     )
 
 
+# Edge names the address bar in the language it is running in. The robot
+# machines run Danish and developer machines are often English, so try
+# both rather than making a local test mean editing this module.
+ADDRESS_BAR_NAMES = ("Adresse- og søgelinje", "Address and search bar")
+
+
+def find_address_bar(search_depth: int = 25, timeout: int = 30):
+    """Return Edge's address bar, whatever language the browser is in.
+
+    Args:
+        search_depth: How deep in the tree to search.
+        timeout: Seconds to spend in total, split across the candidate names.
+
+    Returns:
+        The address bar EditControl.
+
+    Raises:
+        TimeoutError: If none of the candidate names matched in time.
+    """
+    per_name = max(1, timeout // len(ADDRESS_BAR_NAMES))
+
+    for name in ADDRESS_BAR_NAMES:
+        try:
+            return wait_for_control(
+                auto.EditControl,
+                {"Name": name},
+                search_depth=search_depth,
+                timeout=per_name,
+            )
+        except TimeoutError:
+            logger.info("No address bar named %r, trying the next name.", name)
+
+    raise TimeoutError(
+        "Could not find Edge's address bar under any of: "
+        + ", ".join(repr(n) for n in ADDRESS_BAR_NAMES)
+    )
+
+
 def wait_for_control_to_disappear(
     control_type, search_params, search_depth=1, timeout=30
 ):
@@ -1012,11 +1050,7 @@ def edi_portal_get_journal_sent_receip(subject: str) -> str:
         latest_row_cell = grid_pattern.GetItem(latest_matching_row, 0)
         latest_row_parent = latest_row_cell.GetParentControl()
 
-        url_field = wait_for_control(
-            auto.EditControl,
-            {"Name": "Adresse- og søgelinje"},
-            search_depth=25,
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue(
             "https://ediportalen.dk/Messages/"
@@ -1174,9 +1208,7 @@ def edi_portal_is_patient_data_sent(subject: str) -> bool:
             return None
 
     try:
-        url_field = wait_for_control(
-            auto.EditControl, {"Name": "Adresse- og søgelinje"}, search_depth=25
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue("https://ediportalen.dk/Messages/Sent")
         url_field.SendKeys("{ENTER}")
@@ -1254,9 +1286,7 @@ def edi_portal_go_to_sent_messages(
     try:
         time.sleep(wait_before)
 
-        url_field = wait_for_control(
-            auto.EditControl, {"Name": "Adresse- og søgelinje"}, search_depth=25
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue("https://ediportalen.dk/Messages/Sent")
         url_field.SendKeys("{ENTER}")
@@ -1273,9 +1303,7 @@ def edi_portal_go_to_send_journal() -> None:
     Navigates to the 'Opret ny journalforsendelse' section in the EDI portal.
     """
     try:
-        url_field = wait_for_control(
-            auto.EditControl, {"Name": "Adresse- og søgelinje"}, search_depth=25
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue("https://ediportalen.dk/Journal/Create")
         url_field.SendKeys("{ENTER}")
