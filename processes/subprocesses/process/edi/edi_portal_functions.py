@@ -1,6 +1,6 @@
 """
 This module contains functions to interact with the EDI portal.
-These functions should be moved to mbu_dev_shared_components/solteqtand/application/edi_portal.py
+These functions should be moved to mbu_solteqtand_shared_components/application/edi_portal.py
 """
 
 import ctypes

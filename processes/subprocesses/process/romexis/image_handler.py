@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from mbu_dev_shared_components.romexis.helper_functions import (
+from romexis.helper_functions import (
     add_black_bar_and_text_to_image,
 )
 

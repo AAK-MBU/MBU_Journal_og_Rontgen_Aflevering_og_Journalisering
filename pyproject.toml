@@ -7,10 +7,13 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "automation-server-client @ git+https://github.com/odense-rpa/automation-server-client.git",
+    "aak-mbu-integration-romexis @ git+https://github.com/AAK-MBU/aak-mbu-integration-romexis.git@main",
     "mbu-rpa-core",
+    "mbu-dev-shared-components",
+    "mbu-solteqtand-shared-components[application] @ git+https://github.com/AAK-MBU/MBU_SolteqTand_Shared_Components.git@main",
     "pillow",
+    "rawpy",
     "ruff",
-    "mbu-dev-shared-components[romexis,solteqtand]",
     "tzdata",
     "uiautomation",
     "pydicom"

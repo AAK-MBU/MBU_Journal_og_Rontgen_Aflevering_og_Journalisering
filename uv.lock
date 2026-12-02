@@ -3,6 +3,14 @@ revision = 3
 requires-python = ">=3.13"
 
 [[package]]
+name = "aak-mbu-integration-romexis"
+version = "1.1.0"
+source = { git = "https://github.com/AAK-MBU/aak-mbu-integration-romexis.git?rev=main#f7faa442776b3475c780daea3357dde15fb75f5f" }
+dependencies = [
+    { name = "requests" },
+]
+
+[[package]]
 name = "annotated-types"
 version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -318,30 +326,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d8/97/cadd2ec315ab3e5fb7c813b2458414819a5f8baaac04bc094b81faf3d642/mbu_dev_shared_components-4.4.9-py3-none-any.whl", hash = "sha256:d5db4f3323037353041f42293dce8ea7b876c5cbb2588ac0f5ef182ef3bf2fb5", size = 68321, upload-time = "2026-06-12T12:42:36.328Z" },
 ]
 
-[package.optional-dependencies]
-romexis = [
-    { name = "numpy" },
-    { name = "pillow" },
-    { name = "pyodbc" },
-    { name = "rawpy" },
-]
-solteqtand = [
-    { name = "docx2pdf" },
-    { name = "psutil" },
-    { name = "pyodbc" },
-    { name = "uiautomation" },
-]
-
 [[package]]
 name = "mbu-journal-og-rontgen-aflevering-og-journalisering"
 version = "1.0.9"
 source = { virtual = "." }
 dependencies = [
+    { name = "aak-mbu-integration-romexis" },
     { name = "automation-server-client" },
-    { name = "mbu-dev-shared-components", extra = ["romexis", "solteqtand"] },
+    { name = "mbu-dev-shared-components" },
     { name = "mbu-rpa-core" },
+    { name = "mbu-solteqtand-shared-components", extra = ["application"] },
     { name = "pillow" },
     { name = "pydicom" },
+    { name = "rawpy" },
     { name = "ruff" },
     { name = "tzdata" },
     { name = "uiautomation" },
@@ -349,11 +346,14 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aak-mbu-integration-romexis", git = "https://github.com/AAK-MBU/aak-mbu-integration-romexis.git?rev=main" },
     { name = "automation-server-client", git = "https://github.com/odense-rpa/automation-server-client.git?tag=v0.2.0" },
-    { name = "mbu-dev-shared-components", extras = ["romexis", "solteqtand"] },
+    { name = "mbu-dev-shared-components" },
     { name = "mbu-rpa-core" },
+    { name = "mbu-solteqtand-shared-components", extras = ["application"], git = "https://github.com/AAK-MBU/MBU_SolteqTand_Shared_Components.git?rev=main" },
     { name = "pillow" },
     { name = "pydicom" },
+    { name = "rawpy" },
     { name = "ruff" },
     { name = "tzdata" },
     { name = "uiautomation" },
@@ -369,6 +369,25 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/cc/5c/b7e80e9bffffa0225394cd9c3e3f5de80bee7f5607de31c07972d9d7e0dd/mbu_rpa_core-0.2.1.tar.gz", hash = "sha256:9ef78a8123b41b9911dd4799dcdd2879c35cd05903575a987d96e7eb4f863579", size = 3196, upload-time = "2025-09-15T09:02:13.829Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/0b/5a65214b918a37f41dc7beba2af055ac56a77ac133e9ef0727303b20ab04/mbu_rpa_core-0.2.1-py3-none-any.whl", hash = "sha256:004b6e756e0cbbbbf745d70443f835b1563f2a219f009bb9aca132924e98311c", size = 3895, upload-time = "2025-09-15T09:02:12.723Z" },
+]
+
+[[package]]
+name = "mbu-solteqtand-shared-components"
+version = "3.2.0"
+source = { git = "https://github.com/AAK-MBU/MBU_SolteqTand_Shared_Components.git?rev=main#7da45edeba1bd2b01fc081307ea1bedd80a2811c" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "dotenv" },
+    { name = "pyodbc" },
+    { name = "python-dateutil" },
+    { name = "uiautomation" },
+]
+
+[package.optional-dependencies]
+application = [
+    { name = "docx2pdf" },
+    { name = "psutil" },
+    { name = "uiautomation" },
 ]
 
 [[package]]

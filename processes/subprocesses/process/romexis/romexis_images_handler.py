@@ -3,8 +3,8 @@
 import logging
 import os
 
-from mbu_dev_shared_components.romexis.db_handler import RomexisDbHandler
 from mbu_rpa_core.exceptions import BusinessError, ProcessError
+from romexis.db_handler import RomexisDbHandler
 
 from helpers import config
 from helpers.context_handler import get_context_values
