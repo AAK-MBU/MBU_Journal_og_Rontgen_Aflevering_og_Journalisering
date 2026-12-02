@@ -42,3 +42,6 @@ TEST_PAUSE_AFTER_UPLOAD = True
 # Keeps a local test run out of the production dashboard, and avoids
 # needing DASHBOARD_API_URL / API_ADMIN_TOKEN in .env.
 TEST_SKIP_DASHBOARD = True
+# Leaves any Edge window you already have open alone at the start of a
+# run. The close after the EDI contractor check still happens.
+TEST_KEEP_EDGE_AT_START = True

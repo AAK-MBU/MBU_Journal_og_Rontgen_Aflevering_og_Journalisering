@@ -72,6 +72,11 @@ def _prepare_environment() -> None:
     """Prepare the environment by closing necessary applications."""
     # Make sure Adobe Acrobat Reader and MSEdge is closed before starting the process
     hard_close("AcroRd32.exe")
+
+    if config.TEST_KEEP_EDGE_AT_START:
+        logger.warning("TEST MODE: leaving msedge.exe open at the start of the run.")
+        return
+
     hard_close("msedge.exe")
 
 
