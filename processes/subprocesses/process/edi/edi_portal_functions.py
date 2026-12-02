@@ -697,6 +697,12 @@ FLAGGED_FILENAME_PATTERN = re.compile(
     r"[^\s\"'<>|]+\.(?:pdf|docx?|zip|jpe?g|png|tiff?|rtf|xlsx?)",
     re.IGNORECASE,
 )
+# The dialog lists, per flagged file, the filename, then "Indeholder CPR",
+# the offending number with its last four digits masked by the portal,
+# and the page it sits on. All three are worth passing on to whoever has
+# to decide whether the file should have gone out after all.
+CPR_SCAN_MASKED_CPR_PATTERN = re.compile(r"^\d{6}\s*-?\s*[\dxX]{4}$")
+CPR_SCAN_PAGE_PATTERN = re.compile(r"^\(\s*side\s+[^)]+\)$", re.IGNORECASE)
 
 
 def _page_document(timeout: float = 2.0):
@@ -932,34 +938,83 @@ def uploaded_filenames(path_to_files: str) -> list[str]:
     return [path.replace("/", "\\").rsplit("\\", 1)[-1] for path in paths if path]
 
 
-def _identify_flagged_files(texts: list[str], known_filenames: list[str]) -> list[str]:
-    """Work out which uploaded file the dialog is complaining about.
+def _identify_flagged_files(texts: list[str], known_filenames: list[str]) -> list[dict]:
+    """Work out which file the dialog is complaining about, and why.
 
-    Matching against the files the robot itself uploaded is exact and
-    needs no guessing at the portal's wording. The extension pattern is
-    the fallback for a dialog that names the file some other way, e.g.
-    after the portal has renamed it.
+    The dialog puts each flagged file on a label of its own, followed by
+    the CPR number it found and the page that number is on, so the list
+    is read in order and a filename opens a new record. Matching against
+    the files the robot itself uploaded is exact and needs no guessing at
+    the portal's wording; the filename pattern catches a file the portal
+    named some other way, e.g. after renaming it.
 
     Args:
         texts: What the dialog says, from _read_cpr_scan_dialog_texts.
         known_filenames: The files this message uploaded.
 
     Returns:
-        list[str]: The filenames named in the dialog, possibly empty.
+        list[dict]: One entry per flagged file, each holding "name",
+                    "identified" (whether the name came from the upload
+                    list rather than a guess), "foreign_cpr" and "page",
+                    the last two None when the dialog did not say.
+                    Empty when the dialog named no file at all.
     """
+    known = {name.lower(): name for name in known_filenames if name}
+    files: list[dict] = []
+    current: dict | None = None
+
+    for text in texts:
+        stripped = text.strip()
+        match = known.get(stripped.lower())
+
+        if match or FLAGGED_FILENAME_PATTERN.fullmatch(stripped):
+            current = {
+                "name": match or stripped,
+                "identified": bool(match),
+                "foreign_cpr": None,
+                "page": None,
+            }
+            files.append(current)
+            continue
+
+        # Anything before the first filename belongs to the dialog's own
+        # header, which names the patient and so their CPR number too.
+        if current is None:
+            continue
+
+        if current["foreign_cpr"] is None and CPR_SCAN_MASKED_CPR_PATTERN.match(
+            stripped
+        ):
+            current["foreign_cpr"] = stripped
+        elif CPR_SCAN_PAGE_PATTERN.match(stripped):
+            current["page"] = stripped.strip("()").strip()
+
+    if files:
+        return files
+
+    # Nothing stood on a label of its own: fall back to searching the
+    # dialog's text as one blob, which gives a name but no detail.
     blob = " | ".join(texts).lower()
 
-    matched = [name for name in known_filenames if name and name.lower() in blob]
-    if matched:
-        return matched
+    for name in known_filenames:
+        if name and name.lower() in blob:
+            files.append(
+                {"name": name, "identified": True, "foreign_cpr": None, "page": None}
+            )
 
-    found: list[str] = []
+    if files:
+        return files
+
     for match in FLAGGED_FILENAME_PATTERN.finditer(blob):
         name = match.group(0)
-        if name not in found:
-            found.append(name)
+        if any(entry["name"] == name for entry in files):
+            continue
 
-    return found
+        files.append(
+            {"name": name, "identified": False, "foreign_cpr": None, "page": None}
+        )
+
+    return files
 
 
 def _confirm_cpr_scan_files() -> bool:
@@ -1037,13 +1092,12 @@ def edi_portal_handle_cpr_scan_popup(
                      flags several files one after another.
 
     Returns:
-        list[dict]: One entry per deleted file, each holding "files"
-                    (the names, empty when the dialog named none),
-                    "identified" (whether those names came from the
-                    upload list rather than a guess) and "dialog_text"
-                    (what the dialog said). Empty when nothing was
-                    flagged, and when the action was "confirm", since
-                    nothing was then dropped.
+        list[dict]: One entry per dialog dealt with, each holding
+                    "files" (what _identify_flagged_files found, empty
+                    when the dialog named none) and "dialog_text" (what
+                    the dialog said). Empty when nothing was flagged,
+                    and when the action was "confirm", since nothing was
+                    then dropped.
     """
     known_filenames = uploaded_filenames(path_to_files)
     deletions: list[dict] = []
@@ -1069,19 +1123,14 @@ def edi_portal_handle_cpr_scan_popup(
                 )
         else:
             files = _identify_flagged_files(texts, known_filenames)
-            identified = bool(files) and any(name in known_filenames for name in files)
             logger.warning(
                 "CPR scan flagged %s; deleting it so the wizard can continue. "
                 "This file will NOT reach the clinic.",
-                ", ".join(files) if files else "a file the dialog did not name",
+                ", ".join(entry["name"] for entry in files)
+                if files
+                else "a file the dialog did not name",
             )
-            deletions.append(
-                {
-                    "files": files,
-                    "identified": identified,
-                    "dialog_text": " | ".join(texts),
-                }
-            )
+            deletions.append({"files": files, "dialog_text": " | ".join(texts)})
             button.Click(simulateMove=False, waitTime=0)
 
         handled += 1

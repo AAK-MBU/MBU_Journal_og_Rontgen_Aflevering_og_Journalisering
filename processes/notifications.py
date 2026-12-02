@@ -27,10 +27,33 @@ def _now_text() -> str:
     return datetime.datetime.now(tz=local_tz).strftime("%d-%m-%Y %H:%M")
 
 
+def _file_line(entry: dict) -> str:
+    """Render one flagged file: its name, the CPR found, and the page.
+
+    Args:
+        entry: One file from the CPR scan handler.
+
+    Returns:
+        str: HTML for a single list item.
+    """
+    line = f"<b>{html.escape(entry.get('name') or UNKNOWN_FILENAME)}</b>"
+
+    detail = []
+    if entry.get("foreign_cpr"):
+        detail.append(f"indeholder CPR-nummer {html.escape(entry['foreign_cpr'])}")
+    if entry.get("page"):
+        detail.append(html.escape(entry["page"]))
+
+    if detail:
+        line += " - " + ", ".join(detail)
+
+    return line
+
+
 def _deletion_items(deletions: list[dict]) -> str:
     """Render one list item per deleted file.
 
-    A dialog that did not name its file, or named one the robot did not
+    A dialog that named no file, or named one the robot did not
     recognise, gets the dialog's own text underneath so the reader has
     something to go on.
 
@@ -42,20 +65,28 @@ def _deletion_items(deletions: list[dict]) -> str:
     """
     items = []
 
-    for entry in deletions:
-        names = entry.get("files") or []
-        label = ", ".join(html.escape(name) for name in names) or UNKNOWN_FILENAME
+    for deletion in deletions:
+        files = deletion.get("files") or []
+        dialog_text = html.escape(deletion.get("dialog_text") or "")
 
-        if entry.get("identified"):
-            items.append(f"<li>{label}</li>")
+        if not files:
+            items.append(
+                f"<li>{UNKNOWN_FILENAME}<br>"
+                f"<i>Robotten kunne ikke l&aelig;se filnavnet. "
+                f"EDI-portalen skrev: {dialog_text}</i></li>"
+            )
             continue
 
-        dialog_text = html.escape(entry.get("dialog_text") or "")
-        items.append(
-            f"<li>{label}<br>"
-            f"<i>Robotten kunne ikke genkende filnavnet med sikkerhed. "
-            f"EDI-portalen skrev: {dialog_text}</i></li>"
-        )
+        for entry in files:
+            line = _file_line(entry)
+
+            if not entry.get("identified"):
+                line += (
+                    f"<br><i>Robotten kunne ikke genkende filnavnet med "
+                    f"sikkerhed. EDI-portalen skrev: {dialog_text}</i>"
+                )
+
+            items.append(f"<li>{line}</li>")
 
     return "\n".join(items)
 
@@ -141,7 +172,11 @@ def send_deleted_files_notice(
         smtp.starttls()
         smtp.send_message(msg)
 
-    names = [name for entry in deletions for name in entry.get("files") or []]
+    names = [
+        entry.get("name") or UNKNOWN_FILENAME
+        for deletion in deletions
+        for entry in deletion.get("files") or []
+    ]
     logger.warning(
         "Told %s that %d file(s) were removed from %s's journalforsendelse: %s",
         recipient,

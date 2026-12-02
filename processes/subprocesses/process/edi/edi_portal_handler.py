@@ -92,7 +92,11 @@ def _notify_cpr_scan_deletions(context: EdiContext) -> None:
     if not context.cpr_scan_deletions:
         return
 
-    names = [name for entry in context.cpr_scan_deletions for name in entry["files"]]
+    names = [
+        entry["name"]
+        for deletion in context.cpr_scan_deletions
+        for entry in deletion["files"]
+    ]
 
     try:
         send_deleted_files_notice(
