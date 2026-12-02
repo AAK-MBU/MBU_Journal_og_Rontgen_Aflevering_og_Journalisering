@@ -674,80 +674,151 @@ def edi_portal_upload_files(path_to_files: str) -> None:
 
 
 # The portal scans uploaded files for CPR numbers that are not the
-# patient's. When it finds one it blocks the wizard with a warning that
-# offers either a "I have checked these" confirmation or deleting the
-# file. Deleting dismisses the warning and the wizard moves on by itself,
-# so no further Naeste is needed.
+# patient's. When it finds one it blocks the wizard with a dialog inside
+# the page offering two ways out: delete the file, or tick a box saying
+# the files were checked and confirm. Either dismisses the dialog and
+# the wizard moves on by itself, so no further Naeste is needed.
 CPR_SCAN_DELETE_BUTTON_NAME = "Slet fil"
+CPR_SCAN_CONFIRM_CHECKBOX_NAME = (
+    "Jeg har kontrolleret filerne og bekræfter, at de skal sendes med denne meddelelse."
+)
+CPR_SCAN_CONFIRM_CHECKBOX_HINT = "kontrolleret filerne"
+CPR_SCAN_CONFIRM_BUTTON_NAME = "Bekræft og fortsæt"
 CPR_SCAN_SEARCH_DEPTH = 50
+CPR_SCAN_WALK_DEPTH = 16
 
 
-def _log_cpr_scan_popup_text(button, max_items: int = 10) -> None:
-    """Log what the CPR scan warning says, before anything is deleted.
-
-    Best effort, and never raises: a file is about to be dropped from the
-    message, so the log should carry whatever the portal said about it.
-
-    Args:
-        button: The delete button inside the warning.
-        max_items: How many text controls to report at most.
-    """
+def _page_document(timeout: float = 2.0):
+    """Return the portal's page document, or None if it is not there."""
     try:
-        container = button.GetParentControl()
-        for _ in range(3):
-            if container is None:
-                return
-            texts = []
-            for child in container.GetChildren():
-                name = (child.Name or "").strip()
-                if name and name != CPR_SCAN_DELETE_BUTTON_NAME:
-                    texts.append(name)
-                if len(texts) >= max_items:
-                    break
-            if texts:
-                logger.warning("CPR scan warning says: %s", " | ".join(texts))
-                return
-            container = container.GetParentControl()
-    except Exception as e:  # pylint: disable=broad-except
-        logger.info("Could not read the CPR scan warning's text (%s).", e)
-
-
-def _find_cpr_scan_delete_button(timeout: float = 5.0):
-    """Look for the CPR scan warning's delete button.
-
-    Args:
-        timeout: How long to wait for the warning to appear.
-
-    Returns:
-        The button control, or None if no warning showed up. None means
-        "no warning", which is the normal case.
-    """
-    try:
-        root_web_area = wait_for_control(
+        return wait_for_control(
             auto.DocumentControl,
             {"AutomationId": "RootWebArea"},
             search_depth=30,
-            timeout=2,
+            timeout=timeout,
         )
     except TimeoutError:
-        logger.info("No page document to check for a CPR scan warning.")
+        return None
+
+
+def _walk_page_controls(root, control_type, max_depth: int = CPR_SCAN_WALK_DEPTH):
+    """Yield every control of a type under root, depth first.
+
+    Args:
+        root: Control to walk below.
+        control_type: An auto.ControlType value to match.
+        max_depth: How deep to go.
+
+    Returns:
+        list: The matching controls, in the order they were met.
+    """
+    found = []
+
+    def _walk(control, depth: int) -> None:
+        if depth > max_depth:
+            return
+
+        try:
+            children = control.GetChildren()
+        except Exception:  # pylint: disable=broad-except
+            return
+
+        for child in children:
+            try:
+                if child.ControlType == control_type:
+                    found.append(child)
+            except Exception:  # pylint: disable=broad-except
+                continue
+
+            _walk(child, depth + 1)
+
+    _walk(root, 1)
+
+    return found
+
+
+def _find_page_control(control_attr, control_type, exact_name, hint, what):
+    """Find a control by name, exactly first and then by a fragment.
+
+    The exact lookup is what UIA does quickly. The fragment walk is the
+    safety net for a label that differs in wording, case or spacing from
+    the one hardcoded here - without it a renamed control would read as
+    "no dialog", which is exactly the failure this is meant to avoid.
+
+    Args:
+        control_attr: Attribute on the document, e.g. "ButtonControl".
+        control_type: The matching auto.ControlType value.
+        exact_name: The expected Name.
+        hint: Lower-case fragment to accept when the exact name misses.
+        what: What is being looked for, for the log.
+
+    Returns:
+        The control, or None if nothing matched.
+    """
+    document = _page_document()
+    if document is None:
+        return None
+
+    try:
+        control = getattr(document, control_attr)(
+            searchDepth=CPR_SCAN_SEARCH_DEPTH, Name=exact_name
+        )
+        if control.Exists(0, 0):
+            return control
+    except Exception as e:  # pylint: disable=broad-except
+        logger.warning("Could not look for %s (%s).", what, e)
 
         return None
 
+    candidates = _walk_page_controls(document, control_type)
+    for candidate in candidates:
+        try:
+            name = (candidate.Name or "").strip().lower()
+        except Exception:  # pylint: disable=broad-except
+            continue
+
+        if hint in name:
+            logger.warning(
+                "Found %s under the name %r, not the expected %r.",
+                what,
+                candidate.Name,
+                exact_name,
+            )
+
+            return candidate
+
+    if candidates:
+        logger.info(
+            "No %s on the page. Candidates were: %s",
+            what,
+            ", ".join(repr((c.Name or "")[:60]) for c in candidates[:15]),
+        )
+
+    return None
+
+
+def _wait_for_cpr_scan_dialog(timeout: float = 5.0):
+    """Wait for the CPR scan dialog's delete button to appear.
+
+    Args:
+        timeout: How long to wait before concluding no file was flagged.
+
+    Returns:
+        The delete button, or None when no dialog showed up. None is the
+        normal case - most messages have nothing flagged.
+    """
     deadline = time.monotonic() + timeout
 
     while True:
-        try:
-            button = root_web_area.ButtonControl(
-                searchDepth=CPR_SCAN_SEARCH_DEPTH,
-                Name=CPR_SCAN_DELETE_BUTTON_NAME,
-            )
-            if button.Exists(0, 0):
-                return button
-        except Exception as e:  # pylint: disable=broad-except
-            logger.warning("Could not check for a CPR scan warning (%s).", e)
-
-            return None
+        button = _find_page_control(
+            "ButtonControl",
+            auto.ControlType.ButtonControl,
+            CPR_SCAN_DELETE_BUTTON_NAME,
+            "slet fil",
+            "the CPR scan dialog's delete button",
+        )
+        if button is not None:
+            return button
 
         if time.monotonic() >= deadline:
             return None
@@ -755,46 +826,147 @@ def _find_cpr_scan_delete_button(timeout: float = 5.0):
         time.sleep(0.5)
 
 
-def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_files: int = 5) -> int:
-    """Delete any uploaded file the portal's CPR scan flagged.
+def _log_cpr_scan_dialog_text(button, max_items: int = 10) -> None:
+    """Log what the CPR scan dialog says, before anything is acted on.
 
-    Called after the Naeste that follows the upload, because the warning
-    only appears once that Naeste is pressed. With no warning this does
-    nothing and the wizard is already a page further on.
-
-    Each deleted file is one the receiving clinic will not get, so every
-    deletion is logged as a warning together with what the portal said.
+    Best effort, and never raises: a file may be about to be dropped from
+    the message, so the log should carry whatever the portal said about
+    it.
 
     Args:
-        timeout: How long to wait for a warning after Naeste.
-        max_files: How many warnings to handle before giving up, in case
-                   the portal flags several files one after another.
+        button: A control inside the dialog, used to find its container.
+        max_items: How many sibling labels to report at most.
+    """
+    try:
+        container = button.GetParentControl()
+        for _ in range(3):
+            if container is None:
+                return
+
+            texts = []
+            for child in container.GetChildren():
+                name = (child.Name or "").strip()
+                if name and name != CPR_SCAN_DELETE_BUTTON_NAME:
+                    texts.append(name)
+                if len(texts) >= max_items:
+                    break
+
+            if texts:
+                logger.warning("CPR scan dialog says: %s", " | ".join(texts))
+
+                return
+
+            container = container.GetParentControl()
+    except Exception as e:  # pylint: disable=broad-except
+        logger.info("Could not read the CPR scan dialog's text (%s).", e)
+
+
+def _confirm_cpr_scan_files() -> bool:
+    """Tick the "files were checked" box and confirm, sending them anyway.
 
     Returns:
-        int: How many files were deleted.
+        bool: True if the dialog was confirmed.
     """
-    deleted = 0
+    checkbox = _find_page_control(
+        "CheckBoxControl",
+        auto.ControlType.CheckBoxControl,
+        CPR_SCAN_CONFIRM_CHECKBOX_NAME,
+        CPR_SCAN_CONFIRM_CHECKBOX_HINT,
+        "the CPR scan dialog's confirmation checkbox",
+    )
+    if checkbox is None:
+        logger.error("CPR scan dialog has no confirmation checkbox to tick.")
 
-    while deleted < max_files:
-        button = _find_cpr_scan_delete_button(timeout=timeout if not deleted else 2.0)
+        return False
+
+    try:
+        toggle = checkbox.GetPattern(auto.PatternId.TogglePattern)
+        if toggle.ToggleState != auto.ToggleState.On:
+            toggle.Toggle()
+    except Exception as e:  # pylint: disable=broad-except
+        logger.info("Could not toggle the checkbox (%s); clicking it instead.", e)
+        checkbox.Click(simulateMove=False, waitTime=0)
+
+    time.sleep(1)
+
+    confirm = _find_page_control(
+        "ButtonControl",
+        auto.ControlType.ButtonControl,
+        CPR_SCAN_CONFIRM_BUTTON_NAME,
+        "bekræft",
+        "the CPR scan dialog's confirm button",
+    )
+    if confirm is None:
+        logger.error("CPR scan dialog has no confirm button to press.")
+
+        return False
+
+    confirm.Click(simulateMove=False, waitTime=0)
+
+    return True
+
+
+def edi_portal_handle_cpr_scan_popup(timeout: float = 5.0, max_dialogs: int = 5) -> int:
+    """Deal with the portal's CPR scan dialog, if it showed up.
+
+    Called after the Naeste that follows the upload, because the dialog
+    only appears once that Naeste is pressed. With nothing flagged this
+    does nothing and the wizard is already a page further on.
+
+    What it does with a flagged file is config.CPR_SCAN_ACTION:
+
+    "delete"  - remove the file, which the clinic will then not receive.
+    "confirm" - tick the box and send it anyway, which means a document
+                holding someone else's CPR number leaves the building.
+
+    Neither is obviously right, so both are logged as warnings.
+
+    Args:
+        timeout: How long to wait for a dialog after Naeste.
+        max_dialogs: How many dialogs to handle, in case the portal
+                     flags several files one after another.
+
+    Returns:
+        int: How many dialogs were dealt with.
+    """
+    handled = 0
+
+    while handled < max_dialogs:
+        button = _wait_for_cpr_scan_dialog(timeout=timeout if not handled else 2.0)
         if button is None:
             break
 
-        _log_cpr_scan_popup_text(button)
-        logger.warning(
-            "CPR scan flagged an uploaded file; deleting it so the wizard can "
-            "continue. This file will NOT reach the clinic."
-        )
-        button.Click(simulateMove=False, waitTime=0)
-        deleted += 1
+        _log_cpr_scan_dialog_text(button)
+
+        if config.CPR_SCAN_ACTION == "confirm":
+            logger.warning(
+                "CPR scan flagged a file; confirming it is sent anyway. The "
+                "clinic will receive a document holding another CPR number."
+            )
+            if not _confirm_cpr_scan_files():
+                raise RuntimeError(
+                    "The EDI portal's CPR scan dialog could not be confirmed."
+                )
+        else:
+            logger.warning(
+                "CPR scan flagged a file; deleting it so the wizard can "
+                "continue. This file will NOT reach the clinic."
+            )
+            button.Click(simulateMove=False, waitTime=0)
+
+        handled += 1
         time.sleep(2)
 
-    if not deleted:
-        logger.info("No CPR scan warning appeared after Naeste.")
+    if not handled:
+        logger.info("No CPR scan dialog appeared after Naeste.")
     else:
-        logger.warning("Deleted %d flagged file(s) from the message.", deleted)
+        logger.warning(
+            "Dealt with %d CPR scan dialog(s) using action %r.",
+            handled,
+            config.CPR_SCAN_ACTION,
+        )
 
-    return deleted
+    return handled
 
 
 def edi_portal_pause_for_inspection() -> None:

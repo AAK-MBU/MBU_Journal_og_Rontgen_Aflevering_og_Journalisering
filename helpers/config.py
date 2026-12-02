@@ -48,3 +48,13 @@ TEST_SKIP_DASHBOARD = True
 # Leaves any Edge window you already have open alone at the start of a
 # run. The close after the EDI contractor check still happens.
 TEST_KEEP_EDGE_AT_START = True
+
+# ----------------------
+# EDI portal CPR scan
+# ----------------------
+# What to do when the portal flags an uploaded file for holding a CPR
+# number that is not the patient's.
+#   "delete"  - remove the file; the clinic does not receive it.
+#   "confirm" - tick the box and send it anyway; the clinic receives a
+#               document holding someone else's CPR number.
+CPR_SCAN_ACTION = "delete"
