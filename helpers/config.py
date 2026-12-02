@@ -29,3 +29,27 @@ EXTERN_CLINIC_PHONE_NUMBER_NOT_SET_MESSAGE = '{"message": "Der mangler et telefo
 PHONE_NUMBER_MISMATCH_MESSAGE = '{"message": "Telefonnummeret på tandklinikken i Solteq og EDI-portalen skal være ens", "code": "Kontakt Tandplejens administration, tandplejen@mbu.aarhus.dk, og bed om at få tandklinikkens telefonnummer rettet i Solteq. Afvent svar. Du kan genstarte processen, når telefonnummeret er ændret i Solteq"}'
 DASHBOARD_PROCESS_NAME = "Udskrivning 22 år"
 DASHBOARD_STEP_8_NAME = "Journalmateriale sendt og journaliseret"
+
+# ----------------------
+# EDI portal CPR scan
+# ----------------------
+# What to do when the portal flags an uploaded file for holding a CPR
+# number that is not the patient's.
+#   "delete"  - remove the file; the clinic does not receive it.
+#   "confirm" - tick the box and send it anyway; the clinic receives a
+#               document holding someone else's CPR number.
+CPR_SCAN_ACTION = "delete"
+
+# Deleting is silent towards the clinic: the message goes out without the
+# file and nothing in the portal says one was dropped. The notification
+# e-mail is what makes that visible, so a human can decide whether the
+# file should be sent by hand after all.
+#
+# The recipient lives in the RPA constants table rather than here, so the
+# address can be changed without a deploy. "Error Email" is a stand-in
+# until a dedicated constant exists.
+CPR_SCAN_NOTIFY_EMAIL_CONSTANT = "Error Email"
+# True: a notification that cannot be sent fails the item, before the
+# journalforsendelse goes out. The alternative is a file quietly missing
+# from a message nobody is told about, which is the thing this guards.
+CPR_SCAN_NOTIFY_REQUIRED = True
