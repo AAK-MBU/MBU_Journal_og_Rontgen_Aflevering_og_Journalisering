@@ -1675,12 +1675,13 @@ def edi_portal_is_patient_data_sent(subject: str) -> bool:
                 if subject not in message:
                     continue
 
-                # Parse and check if date is older than 1 month
+                # Parse the date and check the message is recent enough
                 parsed_date = _parse_date(date_str)
                 if parsed_date is None:
                     continue
 
-                # Both conditions must be true: message contains subject AND date is older than 1 month
+                # Both must hold: the message carries the subject, and it
+                # was sent within the last month
                 if parsed_date >= one_month_ago:
                     success_message = True
                     break
