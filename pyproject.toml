@@ -1,16 +1,19 @@
 [project]
 name = "MBU_Journal_og_Rontgen_Aflevering_og_Journalisering"
-version = "1.0.9"
+version = "1.1.0"
 description = "Automated RPA process for transferring medical records and x-ray files to private dental clinics via EDI Portal"
 tags = ["ats"]
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "automation-server-client @ git+https://github.com/odense-rpa/automation-server-client.git",
+    "aak-mbu-integration-romexis @ git+https://github.com/AAK-MBU/aak-mbu-integration-romexis.git@main",
     "mbu-rpa-core",
+    "mbu-dev-shared-components",
+    "mbu-solteqtand-shared-components[application] @ git+https://github.com/AAK-MBU/MBU_SolteqTand_Shared_Components.git@main",
     "pillow",
+    "rawpy",
     "ruff",
-    "mbu-dev-shared-components[romexis,solteqtand]",
     "tzdata",
     "uiautomation",
     "pydicom"

@@ -1,9 +1,10 @@
 """
 This module contains functions to interact with the EDI portal.
-These functions should be moved to mbu_dev_shared_components/solteqtand/application/edi_portal.py
+These functions should be moved to mbu_solteqtand_shared_components/application/edi_portal.py
 """
 
 import ctypes
+import json
 import logging
 import re
 import shutil
@@ -16,6 +17,7 @@ from typing import Any
 
 import pyodbc
 import uiautomation as auto
+from mbu_rpa_core.exceptions import BusinessError
 
 from helpers import config
 
@@ -68,6 +70,70 @@ def wait_for_control(
     logger.warning("Timeout reached while searching for control: %s", search_params)
     raise TimeoutError(
         f"Control with parameters {search_params} was not found within the {timeout} second timeout."
+    )
+
+
+# Windows and Edge name their own controls in the language they run in,
+# so anything outside the EDI portal's own page has to be looked up under
+# more than one name. The robot machines run Danish and developer
+# machines are often English. Page content stays Danish either way.
+ADDRESS_BAR_NAMES = ("Adresse- og søgelinje", "Address and search bar")
+UPLOAD_DIALOG_NAMES = ("Åbn", "Open")
+
+
+def wait_for_control_by_any_name(control_type, names, what, search_depth=1, timeout=30):
+    """Wait for a control that may go by one of several names.
+
+    Args:
+        control_type: The control type, e.g. auto.EditControl.
+        names: Candidate values for the control's Name property.
+        what: What is being looked for, for the log and the error.
+        search_depth: How deep in the tree to search.
+        timeout: Seconds to spend in total, split across the candidates.
+
+    Returns:
+        The first control that matched.
+
+    Raises:
+        TimeoutError: If none of the names matched in time.
+    """
+    per_name = max(1, timeout // len(names))
+
+    for name in names:
+        try:
+            return wait_for_control(
+                control_type,
+                {"Name": name},
+                search_depth=search_depth,
+                timeout=per_name,
+            )
+        except TimeoutError:
+            logger.info("No %s named %r, trying the next name.", what, name)
+
+    raise TimeoutError(
+        f"Could not find {what} under any of: " + ", ".join(repr(n) for n in names)
+    )
+
+
+def find_address_bar(search_depth: int = 25, timeout: int = 30):
+    """Return Edge's address bar, whatever language the browser is in."""
+    return wait_for_control_by_any_name(
+        auto.EditControl,
+        ADDRESS_BAR_NAMES,
+        "address bar",
+        search_depth=search_depth,
+        timeout=timeout,
+    )
+
+
+def find_upload_dialog(search_depth: int = 5, timeout: int = 30):
+    """Return the Windows file picker, whatever language Windows is in."""
+    return wait_for_control_by_any_name(
+        auto.WindowControl,
+        UPLOAD_DIALOG_NAMES,
+        "file upload dialog",
+        search_depth=search_depth,
+        timeout=timeout,
     )
 
 
@@ -591,9 +657,7 @@ def edi_portal_upload_files(path_to_files: str) -> None:
     )
     upload_field.Click(simulateMove=False, waitTime=0)
 
-    upload_dialog = wait_for_control(
-        auto.WindowControl, {"Name": "Åbn"}, search_depth=5
-    )
+    upload_dialog = find_upload_dialog()
 
     upload_dialog_path_field = wait_for_control(
         upload_dialog.EditControl, {"ClassName": "Edit"}, search_depth=5
@@ -609,6 +673,431 @@ def edi_portal_upload_files(path_to_files: str) -> None:
         UPLOAD_SETTLE_SECONDS,
     )
     time.sleep(UPLOAD_SETTLE_SECONDS)
+
+
+# The portal scans uploaded files for CPR numbers that are not the
+# patient's. When it finds one it blocks the wizard with a dialog inside
+# the page offering two ways out: delete the file, or tick a box saying
+# the files were checked and send it anyway. The robot takes neither -
+# see config.CPR_SCAN_MISMATCH_MESSAGE - so the dialog is only ever read,
+# never answered.
+#
+# Its delete button is what the dialog is detected by: it is the one
+# control that exists only while the dialog is up.
+CPR_SCAN_DELETE_BUTTON_NAME = "Slet fil"
+CPR_SCAN_SEARCH_DEPTH = 50
+CPR_SCAN_WALK_DEPTH = 16
+# How far up from the delete button the dialog box itself can sit.
+CPR_SCAN_DIALOG_ANCESTORS = 4
+# How many labelled children an ancestor needs before it counts as the
+# dialog rather than the wrapper the delete button sits in.
+CPR_SCAN_DIALOG_MIN_LABELS = 2
+# The dialog does not have to name the deleted file in a field of its
+# own, so its text is searched for anything shaped like a filename.
+FLAGGED_FILENAME_PATTERN = re.compile(
+    r"[^\s\"'<>|]+\.(?:pdf|docx?|zip|jpe?g|png|tiff?|rtf|xlsx?)",
+    re.IGNORECASE,
+)
+# The dialog lists, per flagged file, the filename, then "Indeholder CPR",
+# the offending number with its last four digits masked by the portal,
+# and the page it sits on. All three are worth passing on to whoever has
+# to decide whether the file should have gone out after all.
+CPR_SCAN_MASKED_CPR_PATTERN = re.compile(r"^\d{6}\s*-?\s*[\dxX]{4}$")
+CPR_SCAN_PAGE_PATTERN = re.compile(r"^\(\s*side\s+[^)]+\)$", re.IGNORECASE)
+
+
+def _page_document(timeout: float = 2.0):
+    """Return the portal's page document, or None if it is not there."""
+    try:
+        return wait_for_control(
+            auto.DocumentControl,
+            {"AutomationId": "RootWebArea"},
+            search_depth=30,
+            timeout=timeout,
+        )
+    except TimeoutError:
+        return None
+
+
+def _walk_page_controls(root, control_type, max_depth: int = CPR_SCAN_WALK_DEPTH):
+    """Yield every control of a type under root, depth first.
+
+    Args:
+        root: Control to walk below.
+        control_type: An auto.ControlType value to match, or None for
+                      every control regardless of type.
+        max_depth: How deep to go.
+
+    Returns:
+        list: The matching controls, in the order they were met.
+    """
+    found = []
+
+    def _walk(control, depth: int) -> None:
+        if depth > max_depth:
+            return
+
+        try:
+            children = control.GetChildren()
+        except Exception:  # pylint: disable=broad-except
+            return
+
+        for child in children:
+            try:
+                if control_type is None or child.ControlType == control_type:
+                    found.append(child)
+            except Exception:  # pylint: disable=broad-except
+                continue
+
+            _walk(child, depth + 1)
+
+    _walk(root, 1)
+
+    return found
+
+
+def _find_page_control(control_attr, control_type, exact_name, hint, what):
+    """Find a control by name, exactly first and then by a fragment.
+
+    The exact lookup is what UIA does quickly. The fragment walk is the
+    safety net for a label that differs in wording, case or spacing from
+    the one hardcoded here - without it a renamed control would read as
+    "no dialog", which is exactly the failure this is meant to avoid.
+
+    Args:
+        control_attr: Attribute on the document, e.g. "ButtonControl".
+        control_type: The matching auto.ControlType value.
+        exact_name: The expected Name.
+        hint: Lower-case fragment to accept when the exact name misses.
+        what: What is being looked for, for the log.
+
+    Returns:
+        The control, or None if nothing matched.
+    """
+    document = _page_document()
+    if document is None:
+        return None
+
+    try:
+        control = getattr(document, control_attr)(
+            searchDepth=CPR_SCAN_SEARCH_DEPTH, Name=exact_name
+        )
+        if control.Exists(0, 0):
+            return control
+    except Exception as e:  # pylint: disable=broad-except
+        logger.warning("Could not look for %s (%s).", what, e)
+
+        return None
+
+    candidates = _walk_page_controls(document, control_type)
+    for candidate in candidates:
+        try:
+            name = (candidate.Name or "").strip().lower()
+        except Exception:  # pylint: disable=broad-except
+            continue
+
+        if hint in name:
+            logger.warning(
+                "Found %s under the name %r, not the expected %r.",
+                what,
+                candidate.Name,
+                exact_name,
+            )
+
+            return candidate
+
+    if candidates:
+        logger.info(
+            "No %s on the page. Candidates were: %s",
+            what,
+            ", ".join(repr((c.Name or "")[:60]) for c in candidates[:15]),
+        )
+
+    return None
+
+
+def _wait_for_cpr_scan_dialog(timeout: float = 5.0):
+    """Wait for the CPR scan dialog's delete button to appear.
+
+    Args:
+        timeout: How long to wait before concluding no file was flagged.
+
+    Returns:
+        The delete button, or None when no dialog showed up. None is the
+        normal case - most messages have nothing flagged.
+    """
+    deadline = time.monotonic() + timeout
+
+    while True:
+        button = _find_page_control(
+            "ButtonControl",
+            auto.ControlType.ButtonControl,
+            CPR_SCAN_DELETE_BUTTON_NAME,
+            "slet fil",
+            "the CPR scan dialog's delete button",
+        )
+        if button is not None:
+            return button
+
+        if time.monotonic() >= deadline:
+            return None
+
+        time.sleep(0.5)
+
+
+def _cpr_scan_dialog_container(button):
+    """Find the dialog box the delete button sits in.
+
+    Walks up from the button until an ancestor has labels of its own,
+    which is the dialog rather than the wrapper the button sits in.
+
+    Args:
+        button: The dialog's delete button.
+
+    Returns:
+        The dialog control, or the last ancestor reached.
+    """
+    container = button
+
+    for _ in range(CPR_SCAN_DIALOG_ANCESTORS):
+        parent = container.GetParentControl()
+        if parent is None:
+            return container
+
+        container = parent
+
+        labelled = 0
+        for child in container.GetChildren():
+            name = (child.Name or "").strip()
+            if name and name != CPR_SCAN_DELETE_BUTTON_NAME:
+                labelled += 1
+
+        if labelled >= CPR_SCAN_DIALOG_MIN_LABELS:
+            return container
+
+    return container
+
+
+def _read_cpr_scan_dialog_texts(button, max_items: int = 40) -> list[str]:
+    """Return everything the CPR scan dialog says, outermost label first.
+
+    Best effort, and never raises: a file is about to be dropped from the
+    message, so whatever the portal said about it has to reach the log
+    and the notification e-mail even if the walk goes wrong.
+
+    Args:
+        button: A control inside the dialog, used to find its container.
+        max_items: How many distinct labels to collect at most.
+
+    Returns:
+        list[str]: The labels found, deduplicated, in document order.
+    """
+    texts: list[str] = []
+    seen: set[str] = set()
+
+    try:
+        container = _cpr_scan_dialog_container(button)
+        if container is None:
+            return texts
+
+        for control in _walk_page_controls(container, None):
+            try:
+                name = (control.Name or "").strip()
+            except Exception:  # pylint: disable=broad-except
+                continue
+
+            if not name or name in seen:
+                continue
+
+            seen.add(name)
+            texts.append(name)
+
+            if len(texts) >= max_items:
+                break
+    except Exception as e:  # pylint: disable=broad-except
+        logger.info("Could not read the CPR scan dialog's text (%s).", e)
+
+    return texts
+
+
+def uploaded_filenames(path_to_files: str) -> list[str]:
+    """Pull the bare filenames out of the upload step's path string.
+
+    The upload field is fed one string of quoted, space-separated paths,
+    which is also the only record of what went up.
+
+    Args:
+        path_to_files: The string handed to edi_portal_upload_files.
+
+    Returns:
+        list[str]: The filenames, without their directories.
+    """
+    paths = re.findall(r'"([^"]+)"', path_to_files or "")
+    if not paths:
+        paths = (path_to_files or "").split()
+
+    return [path.replace("/", "\\").rsplit("\\", 1)[-1] for path in paths if path]
+
+
+def _identify_flagged_files(texts: list[str], known_filenames: list[str]) -> list[dict]:
+    """Work out which file the dialog is complaining about, and why.
+
+    The dialog puts each flagged file on a label of its own, followed by
+    the CPR number it found and the page that number is on, so the list
+    is read in order and a filename opens a new record. Matching against
+    the files the robot itself uploaded is exact and needs no guessing at
+    the portal's wording; the filename pattern catches a file the portal
+    named some other way, e.g. after renaming it.
+
+    Args:
+        texts: What the dialog says, from _read_cpr_scan_dialog_texts.
+        known_filenames: The files this message uploaded.
+
+    Returns:
+        list[dict]: One entry per flagged file, each holding "name",
+                    "identified" (whether the name came from the upload
+                    list rather than a guess), "foreign_cpr" and "page",
+                    the last two None when the dialog did not say.
+                    Empty when the dialog named no file at all.
+    """
+    known = {name.lower(): name for name in known_filenames if name}
+    files: list[dict] = []
+    current: dict | None = None
+
+    for text in texts:
+        stripped = text.strip()
+        match = known.get(stripped.lower())
+
+        if match or FLAGGED_FILENAME_PATTERN.fullmatch(stripped):
+            current = {
+                "name": match or stripped,
+                "identified": bool(match),
+                "foreign_cpr": None,
+                "page": None,
+            }
+            files.append(current)
+            continue
+
+        # Anything before the first filename belongs to the dialog's own
+        # header, which names the patient and so their CPR number too.
+        if current is None:
+            continue
+
+        if current["foreign_cpr"] is None and CPR_SCAN_MASKED_CPR_PATTERN.match(
+            stripped
+        ):
+            current["foreign_cpr"] = stripped
+        elif CPR_SCAN_PAGE_PATTERN.match(stripped):
+            current["page"] = stripped.strip("()").strip()
+
+    if files:
+        return files
+
+    # Nothing stood on a label of its own: fall back to searching the
+    # dialog's text as one blob, which gives a name but no detail.
+    blob = " | ".join(texts).lower()
+
+    for name in known_filenames:
+        if name and name.lower() in blob:
+            files.append(
+                {"name": name, "identified": True, "foreign_cpr": None, "page": None}
+            )
+
+    if files:
+        return files
+
+    for match in FLAGGED_FILENAME_PATTERN.finditer(blob):
+        name = match.group(0)
+        if any(entry["name"] == name for entry in files):
+            continue
+
+        files.append(
+            {"name": name, "identified": False, "foreign_cpr": None, "page": None}
+        )
+
+    return files
+
+
+def _describe_flagged_file(entry: dict) -> str:
+    """Describe one flagged file for the message a human will read.
+
+    Args:
+        entry: One file from _identify_flagged_files.
+
+    Returns:
+        str: A Danish phrase naming the file and what was found in it.
+    """
+    text = entry.get("name") or "et dokument, som portalen ikke navngav"
+
+    detail = []
+    if entry.get("foreign_cpr"):
+        detail.append(f"indeholder CPR-nummer {entry['foreign_cpr']}")
+    if entry.get("page"):
+        detail.append(entry["page"])
+
+    if detail:
+        text += " (" + ", ".join(detail) + ")"
+
+    return text
+
+
+def edi_portal_handle_cpr_scan_popup(
+    path_to_files: str = "",
+    timeout: float = 5.0,
+) -> None:
+    """Stop the run if the portal's CPR scan flagged an uploaded file.
+
+    Called after the Naeste that follows the upload, because the dialog
+    only appears once that Naeste is pressed. With nothing flagged this
+    does nothing and the wizard is already a page further on.
+
+    The dialog offers to delete the file or to send it anyway. The robot
+    takes neither. Deleting would send a journalforsendelse quietly
+    missing a document, and confirming would send another person's CPR
+    number to a private clinic; both are decisions for a human. So this
+    raises, nothing is sent, and the item goes to pending user with the
+    file named and the way out spelled out. Removing the offending
+    document in Solteq lets the next run through.
+
+    Args:
+        path_to_files: The upload step's path string, used to name the
+                       flagged file. Without it the dialog's own text is
+                       all there is to go on.
+        timeout: How long to wait for a dialog after Naeste.
+
+    Raises:
+        BusinessError: If the portal flagged any uploaded file.
+    """
+    button = _wait_for_cpr_scan_dialog(timeout=timeout)
+    if button is None:
+        logger.info("No CPR scan dialog appeared after Naeste.")
+
+        return
+
+    texts = _read_cpr_scan_dialog_texts(button)
+    if texts:
+        logger.warning("CPR scan dialog says: %s", " | ".join(texts))
+
+    files = _identify_flagged_files(texts, uploaded_filenames(path_to_files))
+    described = [_describe_flagged_file(entry) for entry in files]
+
+    logger.error(
+        "CPR scan flagged %s. Nothing will be sent for this patient.",
+        "; ".join(described) if described else "a file the dialog did not name",
+    )
+
+    message = config.CPR_SCAN_MISMATCH_MESSAGE
+    if described:
+        message += " Dokument: " + "; ".join(described) + "."
+    elif texts:
+        message += " EDI-portalen skrev: " + " | ".join(texts) + "."
+
+    raise BusinessError(
+        json.dumps(
+            {"message": message, "code": config.CPR_SCAN_MISMATCH_CODE},
+            ensure_ascii=False,
+        )
+    )
 
 
 def edi_portal_choose_priority(priority: str = "Rutine") -> None:
@@ -989,11 +1478,7 @@ def edi_portal_get_journal_sent_receip(subject: str) -> str:
         latest_row_cell = grid_pattern.GetItem(latest_matching_row, 0)
         latest_row_parent = latest_row_cell.GetParentControl()
 
-        url_field = wait_for_control(
-            auto.EditControl,
-            {"Name": "Adresse- og søgelinje"},
-            search_depth=25,
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue(
             "https://ediportalen.dk/Messages/"
@@ -1151,9 +1636,7 @@ def edi_portal_is_patient_data_sent(subject: str) -> bool:
             return None
 
     try:
-        url_field = wait_for_control(
-            auto.EditControl, {"Name": "Adresse- og søgelinje"}, search_depth=25
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue("https://ediportalen.dk/Messages/Sent")
         url_field.SendKeys("{ENTER}")
@@ -1231,9 +1714,7 @@ def edi_portal_go_to_sent_messages(
     try:
         time.sleep(wait_before)
 
-        url_field = wait_for_control(
-            auto.EditControl, {"Name": "Adresse- og søgelinje"}, search_depth=25
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue("https://ediportalen.dk/Messages/Sent")
         url_field.SendKeys("{ENTER}")
@@ -1250,9 +1731,7 @@ def edi_portal_go_to_send_journal() -> None:
     Navigates to the 'Opret ny journalforsendelse' section in the EDI portal.
     """
     try:
-        url_field = wait_for_control(
-            auto.EditControl, {"Name": "Adresse- og søgelinje"}, search_depth=25
-        )
+        url_field = find_address_bar()
         url_field_value_pattern = url_field.GetPattern(auto.PatternId.ValuePattern)
         url_field_value_pattern.SetValue("https://ediportalen.dk/Journal/Create")
         url_field.SendKeys("{ENTER}")

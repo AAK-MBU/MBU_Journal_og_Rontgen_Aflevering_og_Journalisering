@@ -7,6 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from mbu_rpa_core.exceptions import BusinessError
+
 from helpers.context_handler import get_context_values
 from helpers.credential_constants import get_rpa_constant
 from processes.subprocesses.process.edi import (
@@ -48,6 +50,21 @@ class EdiContext:
 
 # A pipeline step is any callable that receives the context and operates on it
 Step = Callable[[EdiContext], bool | None]
+
+
+def _handle_cpr_scan(context: EdiContext) -> None:
+    """Stop the run if the portal's CPR scan flagged an uploaded file.
+
+    The pipeline reads a truthy step return as "this patient is already
+    done, skip ahead to the last three steps", so this returns nothing
+    whatever the scan handler does. It either returns None or raises.
+
+    Args:
+        context: The pipeline context, read for the uploaded paths.
+    """
+    edifuncs.edi_portal_handle_cpr_scan_popup(
+        path_to_files=context.path_to_files_for_upload
+    )
 
 
 def edi_portal_handler(context: EdiContext) -> str | None:
@@ -124,6 +141,11 @@ def edi_portal_handler(context: EdiContext) -> str | None:
             path_to_files=ctx.path_to_files_for_upload
         ),
         lambda _: edifuncs.edi_portal_click_next_button(sleep_time=2),
+        # The CPR scan warning only appears once Naeste has been pressed,
+        # and it blocks the wizard until the flagged file is dealt with.
+        # The robot deals with it by stopping: this raises a BusinessError
+        # and nothing below runs. Does nothing when no file was flagged.
+        _handle_cpr_scan,
         # Priority & send
         # lambda ctx: edifuncs.edi_portal_choose_priority(),
         lambda _: edifuncs.edi_portal_click_next_button(sleep_time=10),
@@ -165,6 +187,10 @@ def edi_portal_handler(context: EdiContext) -> str | None:
                 skip_steps = True
             else:
                 logger.info("Step returned False, continuing.")
+        except BusinessError:
+            # A broken business rule is for a human to resolve, not a
+            # failure of the step. Wrapping it would lose that.
+            raise
         except Exception as e:
             logger.error(
                 "Error occurred in step %s: %s",

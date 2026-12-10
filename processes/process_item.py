@@ -6,9 +6,9 @@ import os
 import time
 import zoneinfo
 
-from mbu_dev_shared_components.solteqtand.application import SolteqTandApp
-from mbu_dev_shared_components.solteqtand.database import SolteqTandDatabase
 from mbu_rpa_core.exceptions import BusinessError, ProcessError
+from mbu_solteqtand_shared_components.application import SolteqTandApp
+from mbu_solteqtand_shared_components.database.db_handler import SolteqTandDatabase
 
 from helpers import config
 from helpers.context_handler import get_context_values, set_context_values
@@ -169,6 +169,12 @@ def _process_edi_portal(
         receipt_pdf = edi_portal_handler(context=ctx)
         solteq_app.close_edi_portal()
         return receipt_pdf
+    except BusinessError:
+        # Raised when the portal's CPR scan flags a file. Nothing was
+        # sent, and the item belongs with a human, so it must not be
+        # rewritten into a process failure here.
+        solteq_app.close_edi_portal()
+        raise
     except Exception as e:
         solteq_app.close_edi_portal()
         raise ProcessError("An error occurred in the EDI Portal process.") from e

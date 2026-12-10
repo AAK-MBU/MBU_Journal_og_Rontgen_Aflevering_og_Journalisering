@@ -9,7 +9,7 @@ import os
 import zipfile
 from pathlib import Path
 
-from mbu_dev_shared_components.romexis.helper_functions import (
+from romexis.helper_functions import (
     zip_folder_contents,
 )
 

@@ -2,8 +2,8 @@
 
 import logging
 
-from mbu_dev_shared_components.solteqtand import SolteqTandDatabase
 from mbu_rpa_core.exceptions import BusinessError, ProcessError
+from mbu_solteqtand_shared_components.database.db_handler import SolteqTandDatabase
 
 from helpers import config
 from helpers.context_handler import get_context_values, set_context_values
