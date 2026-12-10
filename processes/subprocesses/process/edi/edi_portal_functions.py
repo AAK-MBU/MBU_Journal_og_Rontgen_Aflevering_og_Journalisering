@@ -4,6 +4,7 @@ These functions should be moved to mbu_solteqtand_shared_components/application/
 """
 
 import ctypes
+import json
 import logging
 import re
 import shutil
@@ -16,6 +17,7 @@ from typing import Any
 
 import pyodbc
 import uiautomation as auto
+from mbu_rpa_core.exceptions import BusinessError
 
 from helpers import config
 
@@ -676,14 +678,13 @@ def edi_portal_upload_files(path_to_files: str) -> None:
 # The portal scans uploaded files for CPR numbers that are not the
 # patient's. When it finds one it blocks the wizard with a dialog inside
 # the page offering two ways out: delete the file, or tick a box saying
-# the files were checked and confirm. Either dismisses the dialog and
-# the wizard moves on by itself, so no further Naeste is needed.
+# the files were checked and send it anyway. The robot takes neither -
+# see config.CPR_SCAN_MISMATCH_MESSAGE - so the dialog is only ever read,
+# never answered.
+#
+# Its delete button is what the dialog is detected by: it is the one
+# control that exists only while the dialog is up.
 CPR_SCAN_DELETE_BUTTON_NAME = "Slet fil"
-CPR_SCAN_CONFIRM_CHECKBOX_NAME = (
-    "Jeg har kontrolleret filerne og bekræfter, at de skal sendes med denne meddelelse."
-)
-CPR_SCAN_CONFIRM_CHECKBOX_HINT = "kontrolleret filerne"
-CPR_SCAN_CONFIRM_BUTTON_NAME = "Bekræft og fortsæt"
 CPR_SCAN_SEARCH_DEPTH = 50
 CPR_SCAN_WALK_DEPTH = 16
 # How far up from the delete button the dialog box itself can sit.
@@ -1017,135 +1018,86 @@ def _identify_flagged_files(texts: list[str], known_filenames: list[str]) -> lis
     return files
 
 
-def _confirm_cpr_scan_files() -> bool:
-    """Tick the "files were checked" box and confirm, sending them anyway.
+def _describe_flagged_file(entry: dict) -> str:
+    """Describe one flagged file for the message a human will read.
+
+    Args:
+        entry: One file from _identify_flagged_files.
 
     Returns:
-        bool: True if the dialog was confirmed.
+        str: A Danish phrase naming the file and what was found in it.
     """
-    checkbox = _find_page_control(
-        "CheckBoxControl",
-        auto.ControlType.CheckBoxControl,
-        CPR_SCAN_CONFIRM_CHECKBOX_NAME,
-        CPR_SCAN_CONFIRM_CHECKBOX_HINT,
-        "the CPR scan dialog's confirmation checkbox",
-    )
-    if checkbox is None:
-        logger.error("CPR scan dialog has no confirmation checkbox to tick.")
+    text = entry.get("name") or "et dokument, som portalen ikke navngav"
 
-        return False
+    detail = []
+    if entry.get("foreign_cpr"):
+        detail.append(f"indeholder CPR-nummer {entry['foreign_cpr']}")
+    if entry.get("page"):
+        detail.append(entry["page"])
 
-    try:
-        toggle = checkbox.GetPattern(auto.PatternId.TogglePattern)
-        if toggle.ToggleState != auto.ToggleState.On:
-            toggle.Toggle()
-    except Exception as e:  # pylint: disable=broad-except
-        logger.info("Could not toggle the checkbox (%s); clicking it instead.", e)
-        checkbox.Click(simulateMove=False, waitTime=0)
+    if detail:
+        text += " (" + ", ".join(detail) + ")"
 
-    time.sleep(1)
-
-    confirm = _find_page_control(
-        "ButtonControl",
-        auto.ControlType.ButtonControl,
-        CPR_SCAN_CONFIRM_BUTTON_NAME,
-        "bekræft",
-        "the CPR scan dialog's confirm button",
-    )
-    if confirm is None:
-        logger.error("CPR scan dialog has no confirm button to press.")
-
-        return False
-
-    confirm.Click(simulateMove=False, waitTime=0)
-
-    return True
+    return text
 
 
 def edi_portal_handle_cpr_scan_popup(
     path_to_files: str = "",
     timeout: float = 5.0,
-    max_dialogs: int = 5,
-) -> list[dict]:
-    """Deal with the portal's CPR scan dialog, if it showed up.
+) -> None:
+    """Stop the run if the portal's CPR scan flagged an uploaded file.
 
     Called after the Naeste that follows the upload, because the dialog
     only appears once that Naeste is pressed. With nothing flagged this
     does nothing and the wizard is already a page further on.
 
-    What it does with a flagged file is config.CPR_SCAN_ACTION:
-
-    "delete"  - remove the file, which the clinic will then not receive.
-    "confirm" - tick the box and send it anyway, which means a document
-                holding someone else's CPR number leaves the building.
-
-    Deleting is invisible from the outside: the message goes out without
-    the file and the portal says nothing about it. Which files went is
-    therefore returned, so the caller can tell a human.
+    The dialog offers to delete the file or to send it anyway. The robot
+    takes neither. Deleting would send a journalforsendelse quietly
+    missing a document, and confirming would send another person's CPR
+    number to a private clinic; both are decisions for a human. So this
+    raises, nothing is sent, and the item goes to pending user with the
+    file named and the way out spelled out. Removing the offending
+    document in Solteq lets the next run through.
 
     Args:
         path_to_files: The upload step's path string, used to name the
-                       deleted file. Without it the dialog's own text is
+                       flagged file. Without it the dialog's own text is
                        all there is to go on.
         timeout: How long to wait for a dialog after Naeste.
-        max_dialogs: How many dialogs to handle, in case the portal
-                     flags several files one after another.
 
-    Returns:
-        list[dict]: One entry per dialog dealt with, each holding
-                    "files" (what _identify_flagged_files found, empty
-                    when the dialog named none) and "dialog_text" (what
-                    the dialog said). Empty when nothing was flagged,
-                    and when the action was "confirm", since nothing was
-                    then dropped.
+    Raises:
+        BusinessError: If the portal flagged any uploaded file.
     """
-    known_filenames = uploaded_filenames(path_to_files)
-    deletions: list[dict] = []
-    handled = 0
-
-    while handled < max_dialogs:
-        button = _wait_for_cpr_scan_dialog(timeout=timeout if not handled else 2.0)
-        if button is None:
-            break
-
-        texts = _read_cpr_scan_dialog_texts(button)
-        if texts:
-            logger.warning("CPR scan dialog says: %s", " | ".join(texts))
-
-        if config.CPR_SCAN_ACTION == "confirm":
-            logger.warning(
-                "CPR scan flagged a file; confirming it is sent anyway. The "
-                "clinic will receive a document holding another CPR number."
-            )
-            if not _confirm_cpr_scan_files():
-                raise RuntimeError(
-                    "The EDI portal's CPR scan dialog could not be confirmed."
-                )
-        else:
-            files = _identify_flagged_files(texts, known_filenames)
-            logger.warning(
-                "CPR scan flagged %s; deleting it so the wizard can continue. "
-                "This file will NOT reach the clinic.",
-                ", ".join(entry["name"] for entry in files)
-                if files
-                else "a file the dialog did not name",
-            )
-            deletions.append({"files": files, "dialog_text": " | ".join(texts)})
-            button.Click(simulateMove=False, waitTime=0)
-
-        handled += 1
-        time.sleep(2)
-
-    if not handled:
+    button = _wait_for_cpr_scan_dialog(timeout=timeout)
+    if button is None:
         logger.info("No CPR scan dialog appeared after Naeste.")
-    else:
-        logger.warning(
-            "Dealt with %d CPR scan dialog(s) using action %r.",
-            handled,
-            config.CPR_SCAN_ACTION,
-        )
 
-    return deletions
+        return
+
+    texts = _read_cpr_scan_dialog_texts(button)
+    if texts:
+        logger.warning("CPR scan dialog says: %s", " | ".join(texts))
+
+    files = _identify_flagged_files(texts, uploaded_filenames(path_to_files))
+    described = [_describe_flagged_file(entry) for entry in files]
+
+    logger.error(
+        "CPR scan flagged %s. Nothing will be sent for this patient.",
+        "; ".join(described) if described else "a file the dialog did not name",
+    )
+
+    message = config.CPR_SCAN_MISMATCH_MESSAGE
+    if described:
+        message += " Dokument: " + "; ".join(described) + "."
+    elif texts:
+        message += " EDI-portalen skrev: " + " | ".join(texts) + "."
+
+    raise BusinessError(
+        json.dumps(
+            {"message": message, "code": config.CPR_SCAN_MISMATCH_CODE},
+            ensure_ascii=False,
+        )
+    )
 
 
 def edi_portal_choose_priority(priority: str = "Rutine") -> None:

@@ -169,6 +169,12 @@ def _process_edi_portal(
         receipt_pdf = edi_portal_handler(context=ctx)
         solteq_app.close_edi_portal()
         return receipt_pdf
+    except BusinessError:
+        # Raised when the portal's CPR scan flags a file. Nothing was
+        # sent, and the item belongs with a human, so it must not be
+        # rewritten into a process failure here.
+        solteq_app.close_edi_portal()
+        raise
     except Exception as e:
         solteq_app.close_edi_portal()
         raise ProcessError("An error occurred in the EDI Portal process.") from e
