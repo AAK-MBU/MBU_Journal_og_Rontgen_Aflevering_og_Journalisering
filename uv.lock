@@ -328,7 +328,7 @@ wheels = [
 
 [[package]]
 name = "mbu-journal-og-rontgen-aflevering-og-journalisering"
-version = "1.1.1"
+version = "1.1.2"
 source = { virtual = "." }
 dependencies = [
     { name = "aak-mbu-integration-romexis" },
@@ -373,8 +373,8 @@ wheels = [
 
 [[package]]
 name = "mbu-solteqtand-shared-components"
-version = "3.2.0"
-source = { git = "https://github.com/AAK-MBU/MBU_SolteqTand_Shared_Components.git?rev=main#7da45edeba1bd2b01fc081307ea1bedd80a2811c" }
+version = "3.2.1"
+source = { git = "https://github.com/AAK-MBU/MBU_SolteqTand_Shared_Components.git?rev=main#2af32bfbbd04c52734790b0bffba358fd19a3a75" }
 dependencies = [
     { name = "cryptography" },
     { name = "dotenv" },
