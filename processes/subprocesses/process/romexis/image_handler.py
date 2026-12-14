@@ -91,14 +91,19 @@ def process_images_threaded(
 ) -> tuple[int, list[str]]:
     """Process images concurrently using threads.
 
-    Images whose source file is not readable on the Romexis share are
-    skipped, not fatal on their own - but the caller needs to know, because
-    a run where every image was skipped produces an empty zip rather than
-    an error.
+    An image is skipped, not fatal on its own, when its source file cannot
+    be read from the Romexis share and when the file is there but cannot be
+    decoded. A file damaged in storage is unreadable for good - failing the
+    whole patient on it means the patient never goes through, while the rest
+    of the images are intact and are what the clinic needs.
+
+    The caller needs to know what was skipped, because a run where every
+    image was skipped produces an empty zip rather than an error.
 
     Returns:
         Tuple of (number of images processed, source paths that were skipped).
     """
+    processed = 0
     skipped: list[str] = []
 
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -139,17 +144,20 @@ def process_images_threaded(
             image_id, source_path = futures[future]
             try:
                 future.result()
-            except Exception as e:
+            except Exception as e:  # pylint: disable=broad-except
                 logger.error(
-                    "Image processing failed for image_id=%s: %s: %s",
+                    "Skipping image that could not be decoded, image_id=%s: %s: %s",
                     image_id,
                     type(e).__name__,
                     e,
                 )
                 log_file_info(source_path, image_id)
-                raise
+                skipped.append(f"{source_path} ({type(e).__name__}: {e})")
+                continue
 
-    return len(futures), skipped
+            processed += 1
+
+    return processed, skipped
 
 
 def clear_img_files_in_folder(folder_path: str) -> None:
