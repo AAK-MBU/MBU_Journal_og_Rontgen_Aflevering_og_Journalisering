@@ -85,11 +85,14 @@ def get_images_from_romexis() -> tuple[str, str] | None:
             )
 
         if skipped:
+            # The clinic receives fewer images than Romexis lists, and nothing
+            # in the forsendelse says so, so the log is the only record.
             logger.warning(
-                "Processed %d of %d Romexis images; %d source files were missing.",
+                "Processed %d of %d Romexis images; %d were skipped: %s",
                 processed,
                 len(images_data),
                 len(skipped),
+                "; ".join(skipped),
             )
 
         logger.info("Removing .img-files from temp folder.")
